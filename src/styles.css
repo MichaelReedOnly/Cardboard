@@ -269,8 +269,19 @@
   color: #59595f;
   font-size: var(--card-text, .875rem);
 }
-.photo-description { margin-top: 11px; }
-.photo .subtitle { overflow-wrap: anywhere; }
+.card.photo, .board.compact-columns .card.photo {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.photo-open {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border-radius: inherit;
+}
+.photo-open .photo-preview { border-radius: inherit; }
 .photo-editor .field { margin-block: 10px; }
 .photo-editor .photo-status { margin: 0; font-size: .875rem; color: #59595f; }
 .photo-editor .photo-status:empty { display: none; }
@@ -282,6 +293,30 @@
   align-items: start;
   gap: 10px;
 }
+.todo-row-dated {
+  grid-template-columns: min(27%, 64px) minmax(0, 1fr) auto;
+  align-items: center;
+}
+.todo-date {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 4px 0;
+  aspect-ratio: 8 / 9;
+  border-radius: clamp(6px, 1.5vw, 18px);
+  background: var(--blue);
+  color: white;
+  line-height: 1;
+}
+.todo-date span {
+  font-size: clamp(.5rem, 1vw, .75rem);
+  font-weight: 700;
+  text-transform: uppercase;
+}
+.todo-date strong { font-size: clamp(.875rem, 2.4vw, 2rem); }
+.compact-columns .todo-date strong { font-size: max(.75rem, calc(2rem * var(--card-scale, 1))); }
 .todo-text {
   display: -webkit-box;
   -webkit-box-orient: vertical;
@@ -295,6 +330,184 @@
   line-height: 1.35;
   font-weight: 700;
 }
+.job-tracker-rows {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 38%);
+  gap: 8px;
+}
+.job-tracker-editor .job-tracker-rows {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+.job-tracker-row {
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
+  align-items: center;
+  font-size: var(--card-text, .875rem);
+}
+.job-tracker-headings {
+  color: var(--muted);
+  font-size: .75rem;
+  overflow-wrap: anywhere;
+}
+.job-name {
+  width: 100%;
+  min-width: 0;
+  padding: .65em;
+  border: 0;
+  border-radius: 12px;
+  background: var(--soft);
+  overflow-wrap: anywhere;
+}
+.job-state {
+  justify-self: start;
+  max-width: 100%;
+  border-radius: 9px;
+  padding: .45em;
+  background: var(--soft);
+  overflow-wrap: anywhere;
+}
+.job-state::before {
+  content: '';
+  display: inline-block;
+  width: .42em;
+  height: .42em;
+  margin-inline-end: .35em;
+  border: 1px solid #77777e;
+  border-radius: 50%;
+  vertical-align: .1em;
+}
+.job-state[data-state='doing']::before,
+.job-state[data-state='done']::before { border-color: var(--blue); }
+.job-state[data-state='done'] { color: #0065d4; background: #e4edfb; }
+.job-state[data-state='done']::before { background: var(--blue); }
+.job-remove { padding: .35em; }
+.job-tracker .add-item, .job-tracker-editor .add-item { color: #0065d4; }
+.priorities-matrix {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.priorities-matrix[hidden] { display: none; }
+.priority-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  min-height: 76px;
+  padding: clamp(4px, 1vw, 10px);
+  border-radius: 14px;
+  overflow-wrap: anywhere;
+}
+.priority-do-now { background: #f8a99d; }
+.priority-plan { background: #ffdc69; }
+.priority-hand-off { background: #9bc6f1; }
+.priority-drop { background: var(--soft); }
+.priority-heading {
+  margin: 0;
+  font-size: max(.65rem, calc(var(--card-text, .875rem) * .78));
+  letter-spacing: .05em;
+  text-transform: uppercase;
+}
+.priority-task {
+  padding: .55em;
+  border-radius: 10px;
+  background: white;
+  font-size: var(--card-text, .875rem);
+  white-space: pre-wrap;
+}
+.priority-box .add-item {
+  align-self: start;
+  margin-top: auto;
+  color: #17466f;
+  text-align: start;
+}
+.priority-box label.field {
+  margin: 0;
+  color: #1c1c1e;
+  font-weight: 600;
+}
+.priority-box label.field textarea {
+  min-height: 6em;
+  background: white;
+  font-weight: 400;
+}
+.priorities-matrix + .note-body { margin-top: 10px; }
+.today-section + .today-section { margin-top: 18px; }
+.today-section .section-label { font-weight: 500; }
+.today-section .add-item { color: #0065d4; }
+.today-section + .note-body { margin-top: 12px; }
+.today-editor .field textarea { min-height: 5lh; }
+.week-card-row {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  align-items: center;
+  gap: clamp(3px, 1vw, 10px);
+  margin-block: 8px;
+}
+.week-card-row .week-label { width: 3ch; }
+.week-card-row .week-card-text {
+  width: 100%;
+  min-width: 0;
+  min-height: 2.6em;
+  border: 0;
+  text-align: start;
+  white-space: pre-wrap;
+}
+.week-card-editor .week-card-text {
+  field-sizing: content;
+  max-height: 6lh;
+}
+.week-card-editor .field textarea { min-height: 4lh; }
+.month-section + .month-section { margin-top: 20px; }
+.month-section .section-label { font-weight: 500; }
+.month-task-row, .month-date-row {
+  display: grid;
+  align-items: center;
+  gap: clamp(2px, .7vw, 8px);
+  margin-block: 7px;
+}
+.month-task-row { grid-template-columns: auto minmax(0, 1fr) auto auto; }
+.month-date-row { grid-template-columns: minmax(0, 1fr) auto auto; }
+.month-text {
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  text-align: start;
+}
+.month-remove, .month-grip {
+  display: grid;
+  place-items: center;
+  padding: 2px;
+  color: #59595f;
+}
+.month-remove svg, .month-grip svg { width: 15px; height: 15px; }
+.month-grip { cursor: grab; }
+.month-grip:active { cursor: grabbing; }
+.month-grip svg { stroke-width: 3; }
+.month-date {
+  max-width: 100%;
+  padding: .35em .6em;
+  border-radius: 9px;
+  background: var(--soft);
+  font-size: .8em;
+  text-align: start;
+}
+.month-date-picker { position: relative; }
+.month-native-date:not(.month-native-date-visible) {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  pointer-events: none;
+}
+.month-native-date-visible { display: block; width: 100%; }
+.month-section .add-item { color: #0065d4; }
+.month-section .add-item[aria-disabled='true'] { color: var(--muted); cursor: default; }
+.month-card-content + .note-body { margin-top: 10px; }
+.compact-columns .month-date-row { grid-template-columns: minmax(0, 1fr) minmax(0, 42%) auto; }
+.compact-columns .month-date { overflow-wrap: anywhere; }
+.compact-columns :is(.month-remove,.month-grip) svg { width: 11px; height: 11px; }
 .todo-check.check {
   width: clamp(14px, 2vw, 28px);
   height: auto;

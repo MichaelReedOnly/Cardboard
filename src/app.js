@@ -4,6 +4,7 @@ import {mountAuthScreen} from './auth-view.js';
 import {createWorkspaceSession,createEmptyWorkspace} from './workspace-session.js';
 import {SaveController,saveSummary,shouldWarnBeforeLeaving,snapshotsEqual} from './save-controller.js';
 import {createPendingControlLock,dirtyFormForEvent} from './save-controls.js';
+import {MONTH_TASK_LIMIT,WEEK_DAYS,WEEK_DAY_LINE_LIMIT,weekDayLineCount} from './model.js';
 import {renderRecoveryDialog,recoveryChoicePrompt} from './recovery-view.js';
 import {bindSessionLifecycle,openDialogUnderSessionGate} from './session-lifecycle.js';
 import {readLocalWorkspaceJSON} from './storage.js';
@@ -11,9 +12,11 @@ import {WorkspaceMigration,captureMigrationOwner} from './workspace-migration.js
 import {renderMigrationDialog,migrationConfirmation} from './migration-view.js';
 import {createPomodoroStore,DEFAULT_FOCUS_MINUTES,FOCUS_MINUTES,getTimerDisplay,transitionTimer} from './pomodoro.js';
 import {createPomodoroView,playPomodoroChime} from './pomodoro-view.js';
-import {balanceColumns,cardTextSize,clone,displayColumnCount,getColumns,isPhotoSource,MAX_PHOTO_DATA_LENGTH,MAX_CARD_TEXT,MAX_COLUMNS,MIN_CARD_TEXT,POST_IT_COLORS,moveCardToColumnEnd,moveInColumns,parseItems,reconcileLayouts,swapCardsInColumns,deleteProject,matchesProject,migrateProjects,nextProjectColor,setProjectName,validateState} from './model.js';
+import {balanceColumns,cardTextSize,clone,displayColumnCount,getColumns,isPhotoSource,JOB_STATES,MAX_PHOTO_DATA_LENGTH,MAX_CARD_TEXT,MAX_COLUMNS,MIN_CARD_TEXT,POST_IT_COLORS,PRIORITY_QUADRANTS,TODAY_BIG_LIMIT,TODAY_SECTIONS,moveCardToColumnEnd,moveInColumns,parseItems,reconcileLayouts,swapCardsInColumns,deleteProject,matchesProject,migrateProjects,nextProjectColor,setProjectName,validateState} from './model.js';
 
 const paths={photo:'M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z M11 9a2 2 0 1 1-4 0 2 2 0 0 1 4 0 M6 21l8-8a2 2 0 0 1 3 0l4 4',search:'M21 21l-5-5 M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0',more:'M5 12h.01 M12 12h.01 M19 12h.01',user:'M20 21a8 8 0 0 0-16 0 M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0',plus:'M12 4v16 M4 12h16',down:'M6 9l6 6 6-6',close:'M6 6l12 12 M18 6L6 18',check:'M5 12l4 4L19 6',sun:'M12 2v2 M12 20v2 M2 12h2 M20 12h2 M5 5l1.5 1.5 M17.5 17.5L19 19 M5 19l1.5-1.5 M17.5 6.5L19 5 M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0',calendar:'M4 5h16v16H4z M8 2v6 M16 2v6 M4 10h16 M8 14h2 M14 14h2 M8 17h2',note:'M6 2h9l4 4v16H6z M14 2v6h5 M9 12h7 M9 15h7 M9 18h5',link:'M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-2 2 M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l2-2',pin:'M9 3h6 M10 3v6l-4 5h12l-4-5V3 M12 14v7',up:'M6 14l6-6 6 6'};
+paths.trash = 'M4 7h16 M9 7V4h6v3 M6 7l1 13h10l1-13 M10 10v7 M14 10v7';
+paths.grip = 'M9 6h.01 M15 6h.01 M9 12h.01 M15 12h.01 M9 18h.01 M15 18h.01';
 function icon(name){const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');const p=document.createElementNS(svg.namespaceURI,'path');p.setAttribute('d',paths[name]||paths.note);svg.append(p);return svg;}
 function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e;}
 function button(label,cls,action,iconName){const b=el('button',cls,iconName?undefined:label);b.type='button';b.setAttribute('aria-label',label);if(label==='Cancel'||cls?.split(' ').includes('close')||cls==='quick-close')b.dataset.saveAllowed='true';if(iconName)b.append(icon(iconName));b.onclick=action;return b;}
@@ -650,12 +653,417 @@ function updateTodoCheckbox(check,done) {
   check.replaceChildren(...(done ? [icon('check')] : []));
 }
 
+const jobTrackerTitle = 'To do · Doing · Done';
+const todaySections = Object.entries(TODAY_SECTIONS);
+const isTodayCard = card => card.type==='today' || (card.id==='today' && card.type==='checklist');
+
+function todayItems(card) {
+  return card.type==='today' ? card.items : card.items.map((item,index)=>({
+    ...item, label:index<TODAY_BIG_LIMIT?'big-3':'rest'
+  }));
+}
+
+function todayEditor(card) {
+  const panel = el('div','today-editor');
+  const items = todayItems(card);
+  const inputs = new Map();
+  for(const [section,label] of todaySections){
+    const tasks = items.filter(item=>item.label===section);
+    const input = field(panel,`${label} · one task per line`,section,
+      tasks.map(task=>task.text.replaceAll('\n',' ⏎ ')).join('\n'),'textarea');
+    input.placeholder = section==='big-3' ? 'Up to three tasks' : '';
+    inputs.set(section,input);
+  }
+  return {panel, inputs, values:()=>Array.from(inputs).flatMap(([label,input])=>
+    parseItems(input.value,'today',items.filter(item=>item.label===label))
+      .map(item=>({...item,label})))};
+}
+
+function renderChecklistRow(card,item,weekday) {
+  const row = el('div',`check-row ${item.done?'done':''}`);
+  if(weekday!==undefined)row.append(el('span','week-label',weekday));
+  const check = button(`${item.done?'Uncheck':'Complete'} ${item.text}`,'check',()=>change(snapshot=>{
+    const task = snapshot.cards.find(entry=>entry.id===card.id).items.find(entry=>entry.id===item.id);
+    task.done = !task.done;
+  }));
+  check.setAttribute('role','checkbox');
+  check.setAttribute('aria-checked',String(item.done));
+  if(item.done)check.append(icon('check'));
+  row.append(check,el('div','item-text',item.text));
+  return row;
+}
+
+function weekRow(day,check,text) {
+  const row = el('div','week-card-row');
+  check.setAttribute('aria-label',`Complete ${day}`);
+  row.append(el('span','week-label',day),check,text);
+  return row;
+}
+
+function renderWeekCard(card) {
+  const rows = el('div','week-card-rows');
+  for(const day of WEEK_DAYS){
+    const item = card.items.find(entry=>entry.label===day);
+    const check = todoCheckbox(item?.done ?? false,async()=>{
+      if(await change(snapshot=>{
+        const saved = snapshot.cards.find(entry=>entry.id===card.id);
+        const task = saved.items.find(entry=>entry.label===day);
+        if(task)task.done = !task.done;
+        else saved.items.push({id:crypto.randomUUID(),label:day,text:'',done:true});
+      })){
+        app.querySelector(`.week-card[data-id="${CSS.escape(card.id)}"] [data-day="${day}"]`)?.focus();
+      }
+    });
+    check.dataset.day = day;
+    const text = button(`Edit ${day}`,'week-card-text item-text',()=>openEditor(card.id,day));
+    text.textContent = item?.text || '';
+    rows.append(weekRow(day,check,text));
+  }
+  rows.append(el('h3','section-label','NOTES'),
+    el('div',card.body?'note-body':'blank-note',card.body));
+  return rows;
+}
+
+function weekCardEditor(card) {
+  const panel = el('div','week-card-editor');
+  const drafts = new Map();
+  for(const day of WEEK_DAYS){
+    const item = ['week','week-card'].includes(card.type) ? card.items.find(entry=>entry.label===day) : undefined;
+    const input = el('textarea','week-card-text item-text');
+    input.rows = WEEK_DAY_LINE_LIMIT;
+    input.value = item?.text ?? '';
+    input.setAttribute('aria-label',`${day} tasks`);
+    let done = item?.done ?? false;
+    const check = todoCheckbox(done,()=>{
+      done = !done;
+      updateTodoCheckbox(check,done);
+    });
+    drafts.set(day,{input,value:()=>({id:item?.id ?? crypto.randomUUID(),label:day,text:input.value,done})});
+    panel.append(weekRow(day,check,input));
+  }
+  const notes = field(panel,'Notes','weekNotes',card.body,'textarea');
+  notes.placeholder = 'Anything else this week';
+  return {panel,drafts,notes};
+}
+
+function monthSection(title) {
+  const section = el('section','month-section');
+  section.append(el('h3','section-label',title));
+  return section;
+}
+
+function monthDateLabel(value) {
+  if(!value)return 'Pick a date';
+  const parts = new Intl.DateTimeFormat(undefined,{
+    weekday:'short', day:'numeric', month:'short'
+  }).formatToParts(new Date(`${value}T12:00:00`));
+  return ['weekday','day','month'].map(type=>parts.find(part=>part.type===type)?.value).join(' ');
+}
+
+function monthDatePicker(value) {
+  const input = el('input','month-native-date');
+  input.type = 'date';
+  input.value = value;
+  input.tabIndex = -1;
+  input.setAttribute('aria-label','Date that matters');
+  const pick = button('Pick a date','month-date',()=>{
+    try {
+      input.showPicker();
+    } catch {
+      input.classList.add('month-native-date-visible');
+      input.tabIndex = 0;
+      input.focus();
+    }
+  });
+  const updateLabel = () => {
+    pick.textContent = monthDateLabel(input.value);
+    pick.setAttribute('aria-label',input.value ? `Change date, ${pick.textContent}` : 'Pick a date');
+  };
+  input.addEventListener('input',updateLabel);
+  updateLabel();
+  const wrapper = el('div','month-date-picker');
+  wrapper.append(pick,input);
+  return {wrapper,input,pick};
+}
+
+function monthReorder(group,move) {
+  let dragging = null;
+  const rows = () => Array.from(group.querySelectorAll('.month-task-row'));
+  return row => {
+    const grip = button('Reorder task','month-grip',()=>{},'grip');
+    grip.draggable = true;
+    grip.onkeydown = event=>{
+      if(!['ArrowUp','ArrowDown'].includes(event.key))return;
+      event.preventDefault();
+      const positions = rows();
+      const target = positions[positions.indexOf(row)+(event.key==='ArrowUp'?-1:1)];
+      if(target)move(row,target);
+    };
+    grip.ondragstart = event=>{
+      event.stopPropagation();
+      dragging = row;
+      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.setData('text/plain',row.dataset.monthItem);
+    };
+    grip.ondragend = event=>{
+      event.stopPropagation();
+      dragging = null;
+    };
+    row.ondragover = event=>{
+      if(!dragging)return;
+      event.stopPropagation();
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'move';
+    };
+    row.ondrop = event=>{
+      if(!dragging)return;
+      event.stopPropagation();
+      event.preventDefault();
+      const source = dragging;
+      dragging = null;
+      if(source!==row)move(source,row);
+    };
+    return grip;
+  };
+}
+
+function monthEditor(card) {
+  const panel = el('div','month-editor');
+  const tasks = monthSection('THREE THINGS THIS MONTH');
+  const dates = monthSection('DATES THAT MATTER');
+  const drafts = new Map();
+  const dirty = () => panel.dispatchEvent(new Event('change',{bubbles:true}));
+  const reorder = monthReorder(tasks,(source,target)=>{
+    if(source.compareDocumentPosition(target)&Node.DOCUMENT_POSITION_FOLLOWING)target.after(source);
+    else target.before(source);
+    source.querySelector('.month-grip').focus();
+    dirty();
+  });
+  const addTask = button('＋ Add task','add-item',()=>{
+    if(addTask.getAttribute('aria-disabled')!=='true')add('task').input.focus();
+  });
+  const addDate = button('＋ Add date','add-item',()=>add('date').input.focus());
+  tasks.append(addTask);
+  dates.append(addDate);
+  panel.append(tasks,dates);
+  function updateLimit() {
+    const atLimit = tasks.querySelectorAll('.month-task-row').length>=MONTH_TASK_LIMIT;
+    addTask.setAttribute('aria-disabled',String(atLimit));
+    addTask.title = atLimit ? 'Remove a task to add another' : '';
+  }
+  function add(label, saved={}) {
+    const isTask = label==='task';
+    const row = el('div',isTask?'month-task-row':'month-date-row');
+    const id = saved.id ?? crypto.randomUUID();
+    row.dataset.monthItem = id;
+    const input = el('input','month-text item-text');
+    input.type = 'text';
+    input.value = saved.text ?? '';
+    input.setAttribute('aria-label',isTask?'Task':'Date description');
+    let done = saved.done ?? false;
+    const remove = button(isTask?'Delete task':'Delete date','month-remove',()=>{
+      drafts.delete(id);
+      row.remove();
+      updateLimit();
+      (isTask?addTask:addDate).focus();
+      dirty();
+    },'trash');
+    let picker;
+    if(isTask){
+      const check = todoCheckbox(done,()=>{
+        done = !done;
+        updateTodoCheckbox(check,done);
+      });
+      check.setAttribute('aria-label','Task completed');
+      row.append(check,input,remove,reorder(row));
+    }else{
+      picker = monthDatePicker(saved.date ?? '');
+      row.append(input,picker.wrapper,remove);
+    }
+    (isTask?addTask:addDate).before(row);
+    const draft = {input,picker,value:()=>({id,label,text:input.value.trim(),done,
+      ...(picker?{date:picker.input.value}:{})})};
+    drafts.set(id,draft);
+    updateLimit();
+    return draft;
+  }
+  if(card.type==='month')for(const item of card.items)add(item.label,item);
+  updateLimit();
+  return {panel,drafts,addTask,addDate,values:()=>Array.from(panel.querySelectorAll('[data-month-item]'),
+    row=>drafts.get(row.dataset.monthItem).value()).filter(item=>item.text)};
+}
+
+function renderMonth(card) {
+  const panel = el('div','month-card-content');
+  const tasks = monthSection('THREE THINGS THIS MONTH');
+  const dates = monthSection('DATES THAT MATTER');
+  const edit = (mutation,message) => change(snapshot=>{
+    const saved = snapshot.cards.find(entry=>entry.id===card.id);
+    mutation(saved);
+  },message);
+  const reorder = monthReorder(tasks,async(source,target)=>{
+    if(await edit(saved=>{
+      const from = saved.items.findIndex(item=>item.id===source.dataset.monthItem);
+      const to = saved.items.findIndex(item=>item.id===target.dataset.monthItem);
+      saved.items.splice(to,0,saved.items.splice(from,1)[0]);
+    },'Tasks reordered')){
+      app.querySelector(`.month[data-id="${CSS.escape(card.id)}"] [data-month-item="${CSS.escape(source.dataset.monthItem)}"] .month-grip`)?.focus();
+    }
+  });
+  for(const item of card.items){
+    const isTask = item.label==='task';
+    const row = el('div',isTask?'month-task-row':'month-date-row');
+    row.dataset.monthItem = item.id;
+    const text = button(`Edit ${item.text}`,'month-text item-text',()=>openEditor(card.id,`month-item:${item.id}`));
+    text.textContent = item.text;
+    const remove = button(`Delete ${item.text}`,'month-remove',()=>edit(saved=>{
+      saved.items = saved.items.filter(entry=>entry.id!==item.id);
+    },isTask?'Task deleted':'Date deleted'),'trash');
+    if(isTask){
+      const check = todoCheckbox(item.done,()=>edit(saved=>{
+        const task = saved.items.find(entry=>entry.id===item.id);
+        task.done = !task.done;
+      }));
+      check.setAttribute('aria-label',`Complete ${item.text}`);
+      row.append(check,text,remove,reorder(row));
+      tasks.append(row);
+    }else{
+      const pick = button(`Pick a date for ${item.text}`,'month-date',()=>openEditor(card.id,`month-picker:${item.id}`));
+      pick.textContent = monthDateLabel(item.date);
+      row.append(text,pick,remove);
+      dates.append(row);
+    }
+  }
+  const addTask = button('＋ Add task','add-item',()=>openEditor(card.id,'month-task'));
+  addTask.setAttribute('aria-disabled',String(tasks.querySelectorAll('.month-task-row').length>=MONTH_TASK_LIMIT));
+  if(addTask.getAttribute('aria-disabled')==='true'){
+    addTask.onclick = null;
+    addTask.title = 'Remove a task to add another';
+  }
+  tasks.append(addTask);
+  dates.append(button('＋ Add date','add-item',()=>openEditor(card.id,'month-date')));
+  panel.append(tasks,dates);
+  return panel;
+}
+const jobStateOrder = Object.keys(JOB_STATES);
+const prioritiesTitle = 'Priorities';
+const priorityQuadrants = Object.entries(PRIORITY_QUADRANTS);
+const priorityDescriptions = {
+  'do-now':'Urgent and important',
+  plan:'Important and not urgent',
+  'hand-off':'Urgent and not important',
+  drop:'Neither urgent nor important'
+};
+
+function prioritiesMatrix() {
+  const matrix = el('div','priorities-matrix');
+  matrix.setAttribute('role','group');
+  matrix.setAttribute('aria-label','Urgency and importance matrix');
+  return matrix;
+}
+
+function renderPriorities(card) {
+  const matrix = prioritiesMatrix();
+  for(const [quadrant,label] of priorityQuadrants){
+    const box = el('section',`priority-box priority-${quadrant}`);
+    const heading = el('h3','priority-heading',label);
+    heading.title = priorityDescriptions[quadrant];
+    box.append(heading);
+    for(const item of card.items.filter(item=>item.quadrant===quadrant)){
+      box.append(el('div','priority-task',item.text));
+    }
+    const add = button(`Add task to ${label}`,'add-item',()=>openEditor(card.id,quadrant));
+    add.textContent = '＋ Add';
+    box.append(add);
+    matrix.append(box);
+  }
+  return matrix;
+}
+
+function prioritiesEditor(card) {
+  const panel = prioritiesMatrix();
+  const inputs = new Map();
+  const items = card.type==='priorities' ? card.items : [];
+  for(const [quadrant,label] of priorityQuadrants){
+    const box = el('div',`priority-box priority-${quadrant}`);
+    const tasks = items.filter(item=>item.quadrant===quadrant);
+    const input = field(box,label,quadrant,tasks.map(task=>task.text.replaceAll('\n',' ⏎ ')).join('\n'),'textarea');
+    input.placeholder = 'One task per line';
+    input.title = priorityDescriptions[quadrant];
+    inputs.set(quadrant,input);
+    panel.append(box);
+  }
+  return {panel, inputs, values:()=>Array.from(inputs).flatMap(([quadrant,input])=>
+    parseItems(input.value,'priorities',items.filter(item=>item.quadrant===quadrant))
+      .map(({id,text})=>({id,text,done:false,quadrant})))};
+}
+
+function jobStateButton(job, onCycle) {
+  const control = button('','job-state',()=> {
+    const next = jobStateOrder[(jobStateOrder.indexOf(control.dataset.state)+1)%jobStateOrder.length];
+    onCycle(next);
+  });
+  function showState(value) {
+    control.dataset.state = value;
+    control.textContent = JOB_STATES[value];
+    control.setAttribute('aria-label', `State: ${JOB_STATES[value]}. Cycle state`);
+  }
+  showState(job.jobState);
+  return {control, showState};
+}
+
+function jobTrackerRows() {
+  const rows = el('div','job-tracker-rows');
+  const headings = el('div','job-tracker-row job-tracker-headings');
+  headings.append(el('span','','Job Name'),el('span','','State'));
+  rows.append(headings);
+  return rows;
+}
+
+function jobTrackerEditor(card) {
+  const panel = el('div','job-tracker-editor');
+  const rows = jobTrackerRows();
+  const drafts = new Map();
+  const markChanged = () => panel.dispatchEvent(new Event('change',{bubbles:true}));
+  function addJob(job) {
+    const row = el('div','job-tracker-row');
+    const name = el('input','job-name');
+    name.type = 'text';
+    name.value = job.text;
+    name.setAttribute('aria-label','Job Name');
+    const stateButton = jobStateButton(job,next=>{
+      job.jobState = next;
+      stateButton.showState(next);
+      markChanged();
+    });
+    const remove = button('Remove job','job-remove',()=>{
+      drafts.delete(job.id);
+      row.remove();
+      add.focus();
+      markChanged();
+    });
+    remove.textContent = '×';
+    row.append(name,stateButton.control,remove);
+    rows.append(row);
+    drafts.set(job.id,{job,name});
+    return name;
+  }
+  const add = button('＋ Add job','add-item',()=>{
+    addJob({id:crypto.randomUUID(),text:'',jobState:'todo'}).focus();
+  });
+  if(card.type==='job-tracker') card.items.forEach(job=>addJob({...job}));
+  panel.append(rows,add);
+  return {panel, add, values:()=>Array.from(drafts.values(),({job,name})=>({
+    id:job.id,text:name.value.trim(),jobState:job.jobState,done:job.jobState==='done'
+  })).filter(job=>job.text)};
+}
+
 function renderCard(c,count){
  const card=el('article',`card ${c.type}`);card.dataset.id=c.id;card.draggable=sort==='manual';card.setAttribute('aria-label',c.title);
  const canSwap = () => dragId && dragId!==c.id
    && state.cards.some(card=>card.id===dragId && card.pinned===c.pinned);
  card.ondragstart = event => {
-   if (sort!=='manual' || event.target.closest('button,a,.pomodoro-timer')) {
+   if (sort!=='manual' || event.target.closest('button:not(.photo-open),a,.pomodoro-timer')) {
      event.preventDefault();
      return;
    }
@@ -675,8 +1083,25 @@ function renderCard(c,count){
    endDrag();
    change(next=>swapCardsInColumns(next,boardId,count,cardId,c.id),'Cards swapped');
  };
+ if (c.type === 'photo') {
+   const open = button(`Edit ${c.title}`,'photo-open',()=>openEditor(c.id));
+   open.replaceChildren(photoPreview(c.photoSource,c.title));
+   card.append(open);
+   return card;
+ }
  if (c.type === 'single-todo') {
    const row = el('div','todo-row');
+   if (c.date) {
+     const date = new Date(`${c.date}T12:00:00`);
+     const label = date.toLocaleDateString(undefined,{dateStyle:'long'});
+     const badge = button(`Edit date, ${label}`,'todo-date',()=>openEditor(c.id,'date'));
+     badge.replaceChildren(
+       el('span','',date.toLocaleDateString(undefined,{month:'short'})),
+       el('strong','',date.toLocaleDateString(undefined,{day:'numeric'}))
+     );
+     row.classList.add('todo-row-dated');
+     row.append(badge);
+   }
    const task = el('h2','todo-text',c.body || 'One thing to do');
    task.onclick = ()=>openEditor(c.id);
    const check = todoCheckbox(c.todoDone ?? false,async()=>{
@@ -691,16 +1116,74 @@ function renderCard(c,count){
    row.append(task,check);
    card.append(row);
  } else {
- const top=el('div','card-top');const head=el('div','card-header');const type=c.id==='today'?'sun':c.type==='week'?'calendar':c.type==='link'?'link':c.type==='photo'?'photo':'note';const badge=el('span',`card-icon ${type}`);badge.append(icon(type));const h=el('h2','card-title',c.title);head.append(badge,h);head.onclick=()=>openEditor(c.id);top.append(head);const p=state.projects.find(p=>p.id===c.projectId);if(p)badge.style.backgroundColor=p.color;top.append(el('p','subtitle',c.type==='photo'?(c.photoSubtitle||'One picture. One line about it.'):p?.name||(c.type==='week'?'Three things a day. No more.':c.type==='link'?'Save a page. See it at a glance.':c.type==='checklist'?'A little progress, one thing at a time.':'')));card.append(top);
- if(c.type==='week'||c.type==='checklist'){
-   c.items.forEach((item,i)=>{if(c.id==='today'&&(i===0||i===3))card.append(el('div','section-label',i===0?'BIG 3':'THE REST'));const row=el('div',`check-row ${item.done?'done':''}`);if(c.type==='week')row.append(el('span','week-label',item.label||['Mon','Tue','Wed','Thu','Fri','Sat','Sun'][i%7]));const check=button(`${item.done?'Uncheck':'Complete'} ${item.text}`,'check',()=>change(s=>{const x=s.cards.find(x=>x.id===c.id).items.find(x=>x.id===item.id);x.done=!x.done;}));check.setAttribute('role','checkbox');check.setAttribute('aria-checked',String(item.done));if(item.done)check.append(icon('check'));row.append(check,el('div','item-text',item.text));card.append(row);});
+ const top = el('div','card-top');
+ const head = el('div','card-header');
+ const isWeek = ['week','week-card'].includes(c.type);
+ const type = isTodayCard(c) ? 'sun' : isWeek || c.type==='month' ? 'calendar'
+   : c.type==='link' ? 'link' : 'note';
+ const badge = el('span',`card-icon ${type}`);
+ badge.append(icon(type));
+ head.append(badge,el('h2','card-title',c.title));
+ head.onclick = ()=>openEditor(c.id);
+ const p = state.projects.find(p=>p.id===c.projectId);
+ if(p)badge.style.backgroundColor = p.color;
+ const subtitle = p?.name || (isTodayCard(c) ? 'Three things. The rest can wait.'
+     : isWeek ? 'Three things a day. No more.'
+     : c.type==='month' ? 'What has to be done before it ends.'
+     : c.type==='link' ? 'Save a page. See it at a glance.'
+     : c.type==='checklist' ? 'A little progress, one thing at a time.'
+     : c.type==='job-tracker' ? 'Every job and where it stands.' : '');
+ top.append(head,el('p','subtitle',subtitle));
+ card.append(top);
+ if(isTodayCard(c)){
+   const items = todayItems(c);
+   for(const [section,label] of todaySections){
+     const group = el('section','today-section');
+     group.append(el('h3','section-label',label.toUpperCase()));
+     for(const task of items.filter(item=>item.label===section))group.append(renderChecklistRow(c,task));
+     const add = button(`Add task to ${label}`,'add-item',()=>openEditor(c.id,section));
+     add.textContent = '＋ Add';
+     group.append(add);
+     card.append(group);
+   }
+   if(c.body)card.append(el('div','note-body',c.body));
+ }else if(c.type==='month'){
+   card.append(renderMonth(c));
+   if(c.body)card.append(el('div','note-body',c.body));
+ }else if(c.type==='week-card'){
+   card.append(renderWeekCard(c));
+ }else if(c.type==='priorities'){
+   card.append(renderPriorities(c));
+   if(c.body)card.append(el('div','note-body',c.body));
+ }else if(c.type==='job-tracker'){
+   const rows = jobTrackerRows();
+   for(const job of c.items){
+     const row = el('div','job-tracker-row');
+     const {control} = jobStateButton(job,async next=>{
+       if(await change(snapshot=>{
+         const savedJob = snapshot.cards.find(item=>item.id===c.id)?.items.find(item=>item.id===job.id);
+         if(!savedJob)return false;
+         savedJob.jobState = next;
+         savedJob.done = next==='done';
+       },'Job state updated')){
+         app.querySelector(`.job-tracker[data-id="${CSS.escape(c.id)}"] .job-state[data-job-id="${CSS.escape(job.id)}"]`)?.focus();
+       }
+     });
+     control.dataset.jobId = job.id;
+     row.append(el('span','job-name',job.text),control);
+     rows.append(row);
+   }
+   card.append(rows,button('＋ Add job','add-item',()=>openEditor(c.id,'job')));
+ }else if(c.type==='week'||c.type==='checklist'){
+   c.items.forEach((item,i)=>{
+     const weekday = c.type==='week' ? item.label||['Mon','Tue','Wed','Thu','Fri','Sat','Sun'][i%7]||'' : undefined;
+     card.append(renderChecklistRow(c,item,weekday));
+   });
    if(c.type==='week'){card.append(el('div','section-label','NOTES'),el('div',c.body?'note-body':'blank-note',c.body));}
    card.append(button('＋ Add an item','add-item',()=>openEditor(c.id)));
  }else{
    if(c.type==='link'&&c.url){const link=el('a','link-preview');link.href=c.url;link.target='_blank';link.rel='noopener noreferrer';link.append(el('small','',new URL(c.url).hostname),el('strong','',c.url));card.append(link,el('div','section-label','WHY I SAVED IT'));}
-   if (c.type === 'photo') {
-     card.append(photoPreview(c.photoSource,c.title),el('div','note-body photo-description',c.body || 'One line about this photo'));
-   } else if (c.type === 'pomodoro') {
+   if (c.type === 'pomodoro') {
      card.append(mountPomodoro(c));
      if(c.body)card.append(el('div','note-body',c.body));
    } else if (c.type === 'post-it') {
@@ -714,7 +1197,7 @@ function renderCard(c,count){
  }
  }
  if(c.pinned){const pin=el('span','pin-mark');pin.title='Pinned';pin.append(icon('pin'));card.append(pin);}
- if(c.date){const date=el('div','date-tag');date.append(icon('calendar'),document.createTextNode(c.date===dateKey()?'Today':c.date===dateKey(1)?'Tomorrow':new Date(`${c.date}T12:00:00`).toLocaleDateString(undefined,{weekday:'short',month:'short',day:'numeric'})));card.append(date);}
+ if(c.date && c.type!=='single-todo'){const date=el('div','date-tag');date.append(icon('calendar'),document.createTextNode(c.date===dateKey()?'Today':c.date===dateKey(1)?'Tomorrow':new Date(`${c.date}T12:00:00`).toLocaleDateString(undefined,{weekday:'short',month:'short',day:'numeric'})));card.append(date);}
  const tools=el('div','card-tools');tools.append(button(`Edit ${c.title}`,'',()=>openEditor(c.id)));const group=el('div');group.append(button(c.pinned?`Unpin ${c.title}`:`Pin ${c.title}`,'',()=>change(s=>{const x=s.cards.find(x=>x.id===c.id);x.pinned=!x.pinned;}), 'pin'),button(`Move ${c.title} earlier`,'',()=>moveEarlier(c),'up'));tools.append(group);
  if (sort==='manual' && !c.pinned) {
    const move = button('Move to column','move-column',()=>chooseColumn(c,count));
@@ -902,9 +1385,14 @@ function photoEditor(card) {
   };
 }
 
-function openEditor(id){
+function openEditor(id,focusField){
  const existing=state.cards.find(c=>c.id===id);const c=existing||{id:crypto.randomUUID(),title:'',type:'note',projectId:projectSelection?.size===1?[...projectSelection][0]:null,date:dateFilter==='today'?dateKey():dateFilter==='tomorrow'?dateKey(1):'',pinned:false,body:'',items:[],boardId};
  dialogHead(editor,existing?'Your card':'A new card');const form=el('form');const title=field(form,'Title','title',c.title);title.required=true;title.maxLength=200;field(form,'Card type','type',c.type,'select',[['note','Note'],['checklist','Checklist'],['week','Week planner'],['link','Link'],['post-it','Post-it'],['photo','Photo'],['single-todo','To-do'],['pomodoro','Pomodoro']]);
+ form.elements.type.add(new Option(jobTrackerTitle,'job-tracker',false,c.type==='job-tracker'));
+ form.elements.type.add(new Option(prioritiesTitle,'priorities',false,c.type==='priorities'));
+ form.elements.type.add(new Option('Today','today',false,isTodayCard(c)));
+ form.elements.type.add(new Option('Week','week-card',false,c.type==='week-card'));
+ form.elements.type.add(new Option('Month','month',false,c.type==='month'));
  const pomodoroMinutes=field(form,'Default focus duration','pomodoroMinutes',c.pomodoroMinutes??DEFAULT_FOCUS_MINUTES,'select',
    FOCUS_MINUTES.map(minutes=>[minutes,`${minutes} min`]));
  const row = el('div','field-row');
@@ -933,6 +1421,12 @@ function openEditor(id){
  form.insertBefore(photo.panel,body.parentElement);
  const list=field(form,'Checklist · one item per line','items',c.items.map(i=>(c.type==='week'?`${i.label||''} | `:'')+i.text.replaceAll('\n',' ⏎ ')).join('\n'),'textarea');list.className='checklist-editor';
  const listHint=el('p','hint','Week planner: use “Mon | Your plan”. Use ⏎ for a line break within an item.');form.append(listHint);
+ const jobTracker = jobTrackerEditor(c);
+ const priorities = prioritiesEditor(c);
+ const today = todayEditor(c);
+ const week = weekCardEditor(c);
+ const month = monthEditor(c);
+ form.append(jobTracker.panel,priorities.panel,today.panel,week.panel,month.panel);
  const url=field(form,'Link address','url',c.url||'');url.type='url';url.placeholder='https://';
  let todoDone = c.type === 'single-todo' && (c.todoDone ?? false);
  const todoCheck = todoCheckbox(todoDone,()=>{
@@ -947,12 +1441,14 @@ function openEditor(id){
    const type = form.elements.type.value;
    const isTodo = type === 'single-todo';
    const isPhoto = type === 'photo';
-   title.required = !isTodo;
+   const defaultTitle = type==='job-tracker' ? jobTrackerTitle : type==='priorities' ? prioritiesTitle : type==='today' ? 'Today' : type==='week-card' ? 'Week' : type==='month' ? 'Month' : '';
+   title.required = !isTodo && !defaultTitle;
+   title.placeholder = defaultTitle;
    title.parentElement.hidden = isTodo;
    postIt.panel.hidden = type !== 'post-it';
    photo.panel.hidden = !isPhoto;
    pomodoroMinutes.parentElement.hidden = type !== 'pomodoro';
-   taskRow.hidden = type === 'post-it';
+   taskRow.hidden = ['post-it','week-card','month'].includes(type);
    taskRow.classList.toggle('todo-editor-active',isTodo);
    todoCheck.hidden = !isTodo;
    project.disabled = isTodo;
@@ -963,6 +1459,11 @@ function openEditor(id){
    body.placeholder = isTodo ? 'One thing to do' : isPhoto ? 'One line about this photo' : 'Write it down. Make a little space.';
    list.parentElement.hidden = !['week','checklist'].includes(type);
    listHint.hidden = type !== 'week';
+   jobTracker.panel.hidden = type!=='job-tracker';
+   priorities.panel.hidden = type!=='priorities';
+   today.panel.hidden = type!=='today';
+   week.panel.hidden = type!=='week-card';
+   month.panel.hidden = type!=='month';
    url.parentElement.hidden = type !== 'link';
  };
  form.elements.type.onchange = () => {
@@ -978,16 +1479,46 @@ function openEditor(id){
   const type = form.elements.type.value;
   const task = body.value.trim();
   if (type === 'single-todo' && !task) { error.textContent = 'Enter one thing to do.'; return; }
-  if (type !== 'single-todo' && !title.value.trim()) { error.textContent = 'Give your card a title.'; return; }
+  if (title.required && !title.value.trim()) { error.textContent = 'Give your card a title.'; return; }
   if (type === 'link' && url.value && !/^https?:\/\//i.test(url.value)) { error.textContent = 'Use an https:// or http:// address.'; return; }
   let photoValues = {};
   if (type==='photo') {
     try { photoValues = photo.values(); } catch (err) { error.textContent = err.message; return; }
   }
-  const cardTitle = type === 'single-todo' ? task.replace(/\s+/g,' ').slice(0,200) : title.value.trim();
+  const cardTitle = type === 'single-todo' ? task.replace(/\s+/g,' ').slice(0,200) : title.value.trim() || title.placeholder;
   const updated={...c,...photoValues,...(type==='single-todo'?{todoDone}:{}),...(type==='post-it'?postIt.values():{}),title:cardTitle,type,projectId:type==='single-todo'?null:project.value||null,date:date.value,body:body.value,pinned:pin.checked,url:type==='link'?url.value:'',items:['week','checklist'].includes(type)?parseItems(list.value,type,c.items):[]};
   if(type==='pomodoro')updated.pomodoroMinutes=Number(pomodoroMinutes.value);
   else delete updated.pomodoroMinutes;
+  if(type==='job-tracker')updated.items=jobTracker.values();
+  if(type==='priorities')updated.items=priorities.values();
+  if(type==='today'){
+    updated.items=today.values();
+    if(updated.items.filter(item=>item.label==='big-3').length>TODAY_BIG_LIMIT){
+      error.textContent = 'Big 3 holds up to three tasks. Move any extras to The Rest.';
+      today.inputs.get('big-3').focus();
+      return;
+    }
+  }
+  if(type==='week-card'){
+    for(const [day,{input}] of week.drafts){
+      if(weekDayLineCount(input.value)>WEEK_DAY_LINE_LIMIT){
+        error.textContent = `${day} can hold up to ${WEEK_DAY_LINE_LIMIT} lines.`;
+        input.focus();
+        return;
+      }
+    }
+    updated.items = Array.from(week.drafts.values(),draft=>draft.value());
+    updated.body = week.notes.value;
+  }
+  if(type==='month'){
+    const unnamedDate = Array.from(month.drafts.values()).find(draft=>draft.picker?.input.value && !draft.input.value.trim());
+    if(unnamedDate){
+      error.textContent = 'Add a description for the selected date.';
+      unnamedDate.input.focus();
+      return;
+    }
+    updated.items = month.values();
+  }
   const active=repository,controller=saveController;save.disabled=true;
   const ok=await change(s=>{
    const i=s.cards.findIndex(x=>x.id===c.id);
@@ -1000,7 +1531,23 @@ function openEditor(id){
    }else s.cards[i]=updated;
   },'Card saved');save.disabled=false;if(repository!==active||saveController!==controller)return;
   if(ok){markFormSaved(form);editor.close();}else error.textContent=saveController?.status.message||'Could not save. Your changes are still here; try again.';
- };editor.append(form);showDialog(editor);(c.type==='single-todo'?body:title).focus();
+ };editor.append(form);showDialog(editor);
+ const sectionInput = priorities.inputs.get(focusField) ?? today.inputs.get(focusField);
+ const weekInput = week.drafts.get(focusField)?.input;
+ const monthItem = focusField?.startsWith('month-item:') ? month.drafts.get(focusField.slice('month-item:'.length)) : undefined;
+ const monthPicker = focusField?.startsWith('month-picker:') ? month.drafts.get(focusField.slice('month-picker:'.length))?.picker : undefined;
+ if(focusField==='job')jobTracker.add.click();
+ else if(focusField==='month-task')month.addTask.click();
+ else if(focusField==='month-date')month.addDate.click();
+ else if(monthItem)monthItem.input.focus();
+ else if(monthPicker){monthPicker.pick.focus();monthPicker.pick.click();}
+ else if(weekInput)weekInput.focus();
+ else if(sectionInput){
+   if(sectionInput.value && !sectionInput.value.endsWith('\n'))sectionInput.value += '\n';
+   sectionInput.focus();
+   sectionInput.setSelectionRange(sectionInput.value.length,sectionInput.value.length);
+ }
+ else (focusField==='date'?date:c.type==='single-todo'?body:title).focus();
 }
 function confirmDelete(c){dialogHead(settings,'Delete this card?');settings.append(el('p','hint',`“${c.title}” will be removed from ${storageMode==='database'?'your account':'this device'}.`));const actions=el('div','dialog-actions');actions.append(button('Keep card','secondary',()=>settings.close()),button('Delete card','primary',async()=>{if(await change(s=>s.cards=s.cards.filter(x=>x.id!==c.id),'Card deleted')){settings.close();editor.close();}}));settings.append(actions);showDialog(settings);}
 function openAccount(){

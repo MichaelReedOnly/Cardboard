@@ -4,6 +4,79 @@ import { LocalBoardRepository } from '../src/storage.js';
 import { moveCard, validateState, parseItems } from '../src/model.js';
 const initial = () => ({version:1,boards:[{id:'b',name:'All'}],projects:[],cards:[{id:'a',boardId:'b',title:'First',type:'note',projectId:null,date:'',pinned:false,items:[],body:'hello'},{id:'c',boardId:'b',title:'Second',type:'note',projectId:null,date:'',pinned:false,items:[],body:''}]});
 function memory(){const m=new Map();return {getItem:k=>m.get(k)??null,setItem:(k,v)=>m.set(k,v)};}
+test('Month backups preserve task order and date entries', async () => {
+  const state = initial();
+  Object.assign(state.cards[0], {type:'month',items:[
+    {id:'second',text:'Second',label:'task',done:true},
+    {id:'first',text:'First',label:'task',done:false},
+    {id:'date',text:'Deadline',label:'date',done:false,date:'2026-11-26'},
+    {id:'pending',text:'Pending',label:'date',done:false,date:''}
+  ]});
+  const repo = new LocalBoardRepository(memory(),initial());
+  await repo.importJSON(JSON.stringify(state));
+  assert.deepEqual(JSON.parse(await repo.exportJSON()),state);
+  state.cards[0].items[2].date = '2026-02-30';
+  await assert.rejects(repo.importJSON(JSON.stringify(state)));
+});
+test('Week cards preserve Sunday-first entries, completion and notes', async () => {
+  const state = initial();
+  const items = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map((label,index)=>({
+    id:label, label, text:index===0?'First\nSecond\nThird':'', done:index===0
+  }));
+  Object.assign(state.cards[0], {type:'week-card', items, body:'Weekly notes'});
+  const repo = new LocalBoardRepository(memory(), initial());
+  await repo.importJSON(JSON.stringify(state));
+  assert.deepEqual(JSON.parse(await repo.exportJSON()),state);
+  items[0].text += '\nFourth';
+  await assert.rejects(repo.importJSON(JSON.stringify(state)));
+  assert.equal((await repo.load()).cards[0].items[0].text,'First\nSecond\nThird');
+  items[0].text = '';
+  items[0].label = 'Mon';
+  await assert.rejects(repo.importJSON(JSON.stringify(state)));
+});
+test('Today cards round-trip with task order and completion intact', async () => {
+  const state = initial();
+  Object.assign(state.cards[0], {
+    type:'today',
+    items:['First','Second','Third','Later'].map((text,index)=>({
+      id:`task-${index}`, text, done:index===0, label:index<3?'big-3':'rest'
+    }))
+  });
+  const repo = new LocalBoardRepository(memory(),initial());
+  await repo.importJSON(JSON.stringify(state));
+  assert.deepEqual(JSON.parse(await repo.exportJSON()),state);
+  state.cards[0].items[3].label = 'big-3';
+  await assert.rejects(repo.importJSON(JSON.stringify(state)));
+  assert.equal((await repo.load()).cards[0].items[3].label,'rest');
+});
+test('Priorities backups preserve quadrants and reject unsupported quadrants', async () => {
+  const state = initial();
+  const items = ['do-now','plan','hand-off','drop'].map(quadrant => ({
+    id:quadrant, text:`Task ${quadrant}`, done:false, quadrant
+  }));
+  Object.assign(state.cards[0], {type:'priorities', items});
+  Object.assign(state.cards[1], {type:'priorities', items:[]});
+  const repo = new LocalBoardRepository(memory(), initial());
+  await repo.importJSON(JSON.stringify(state));
+  assert.deepEqual(JSON.parse(await repo.exportJSON()), state);
+  items[0].quadrant = 'urgent';
+  await assert.rejects(repo.importJSON(JSON.stringify(state)));
+  assert.equal((await repo.load()).cards[0].items[0].quadrant, 'do-now');
+});
+test('job tracker backups preserve all three states and reject unknown states', async () => {
+  const state = initial();
+  const items = ['todo','doing','done'].map(jobState => ({
+    id:jobState, text:`Job ${jobState}`, done:jobState==='done', jobState
+  }));
+  Object.assign(state.cards[0], {type:'job-tracker', items});
+  Object.assign(state.cards[1], {type:'job-tracker', items:[]});
+  const repo = new LocalBoardRepository(memory(), initial());
+  await repo.importJSON(JSON.stringify(state));
+  assert.deepEqual(JSON.parse(await repo.exportJSON()), state);
+  items[0].jobState = 'waiting';
+  await assert.rejects(repo.importJSON(JSON.stringify(state)));
+  assert.equal((await repo.load()).cards[0].items[0].jobState, 'todo');
+});
 test('Pomodoro backups preserve presets and reject invalid presets without replacing the board', async () => {
   const state = initial();
   const repo = new LocalBoardRepository(memory(), initial());

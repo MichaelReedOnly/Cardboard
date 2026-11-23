@@ -4,6 +4,16 @@ export const clone = value => structuredClone(value);
 export const MAX_COLUMNS = 8;
 export const MIN_CARD_TEXT = 12;
 export const MAX_CARD_TEXT = 22;
+export const JOB_STATES = Object.freeze({todo:'To do', doing:'Doing', done:'Done'});
+export const TODAY_SECTIONS = Object.freeze({'big-3':'Big 3', rest:'The Rest'});
+export const TODAY_BIG_LIMIT = 3;
+export const MONTH_TASK_LIMIT = 3;
+export const WEEK_DAYS = Object.freeze(['Sun','Mon','Tue','Wed','Thu','Fri','Sat']);
+export const WEEK_DAY_LINE_LIMIT = 3;
+export const weekDayLineCount = text => text.split(/\r\n?|\n/).length;
+export const PRIORITY_QUADRANTS = Object.freeze({
+  'do-now':'Do Now', plan:'Plan', 'hand-off':'Hand Off', drop:'Drop'
+});
 const PROJECT_COLORS = ['#ffd75e','#9bc8eb','#7399ff','#ffa3be','#c7e59b','#c6b8f7','#ffa79e','#8fe0b0'];
 const projectNameKey = name => name.trim().toLowerCase();
 
@@ -135,7 +145,7 @@ export function validateState(s) {
   }
   for(const c of s.cards){
     id(c.id);str(c.title);str(c.body);str(c.date);
-    if(!c.title.trim()||!boards.has(c.boardId)||!['note','checklist','week','link','post-it','photo','single-todo','pomodoro'].includes(c.type)||typeof c.pinned!=='boolean'||!Array.isArray(c.items))fail();
+    if(!c.title.trim()||!boards.has(c.boardId)||!['note','checklist','today','week','week-card','month','link','post-it','photo','single-todo','pomodoro','job-tracker','priorities'].includes(c.type)||typeof c.pinned!=='boolean'||!Array.isArray(c.items))fail();
     if (c.type === 'pomodoro' && c.pomodoroMinutes !== undefined && !FOCUS_MINUTES.includes(c.pomodoroMinutes)) fail();
     if (c.type === 'single-todo' && c.todoDone !== undefined && typeof c.todoDone !== 'boolean') fail();
     if (c.type === 'photo') {
@@ -147,7 +157,25 @@ export function validateState(s) {
     if(c.date && (!/^\d{4}-\d{2}-\d{2}$/.test(c.date)||Number.isNaN(Date.parse(c.date))))fail();
     if (c.projectId!==null && (c.type==='single-todo' || !s.projects.some(p=>p.id===c.projectId))) fail();
     if(c.url!==undefined){str(c.url);if(c.url){try{const u=new URL(c.url);if(!['https:','http:'].includes(u.protocol)||!u.hostname)fail();}catch{fail();}}}
-    for(const item of c.items){id(item.id);str(item.text);if(typeof item.done!=='boolean')fail();if(item.label!==undefined)str(item.label);}
+    for(const item of c.items){
+      id(item.id);str(item.text);if(typeof item.done!=='boolean')fail();if(item.label!==undefined)str(item.label);
+      if(c.type==='job-tracker' && (!item.text.trim() || typeof item.jobState!=='string'
+        || !Object.hasOwn(JOB_STATES,item.jobState) || item.done!==(item.jobState==='done')))fail();
+      if(c.type==='priorities' && (!item.text.trim() || typeof item.quadrant!=='string'
+        || !Object.hasOwn(PRIORITY_QUADRANTS,item.quadrant) || item.done))fail();
+      if(c.type==='today' && (!item.text.trim() || !Object.hasOwn(TODAY_SECTIONS,item.label)))fail();
+      if(c.type==='week-card' && (!WEEK_DAYS.includes(item.label) || weekDayLineCount(item.text)>WEEK_DAY_LINE_LIMIT))fail();
+      if(c.type==='month'){
+        if(!item.text.trim() || !['task','date'].includes(item.label))fail();
+        if(item.label==='date'){
+          str(item.date);
+          if(item.done || (item.date && !isMonthDate(item.date)))fail();
+        }
+      }
+    }
+    if(c.type==='today' && c.items.filter(item=>item.label==='big-3').length>TODAY_BIG_LIMIT)fail();
+    if(c.type==='week-card' && new Set(c.items.map(item=>item.label)).size!==c.items.length)fail();
+    if(c.type==='month' && c.items.filter(item=>item.label==='task').length>MONTH_TASK_LIMIT)fail();
   }
   for (const board of s.boards) {
     if (board.cardTextSizes !== undefined) {
@@ -173,6 +201,12 @@ export function validateState(s) {
   return s;
 }
 
+function isMonthDate(value) {
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(value))return false;
+  const date = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(date.valueOf()) && date.toISOString().startsWith(value);
+}
+
 export function balanceColumns(cards, count) {
   const columns = Array.from({length:count}, () => []);
   const heights = Array(count).fill(0);
@@ -185,6 +219,10 @@ export function balanceColumns(cards, count) {
       heights[index] += 130 + card.body.length * .34
         + card.items.reduce((height, item) => height + Math.max(43, item.text.length * .6), 0)
         + (card.type === 'week' ? 100 : 0)
+        + (card.type === 'week-card' ? 90 + (WEEK_DAYS.length-card.items.length)*43 : 0)
+        + (card.type === 'month' ? 90 : 0)
+        + (card.type === 'priorities' ? 100 : 0)
+        + (card.type === 'today' ? 88 : 0)
         + (card.type === 'pomodoro' ? 150 : 0)
         + (card.type === 'post-it' || card.type === 'photo' ? 200 : 0);
     }
