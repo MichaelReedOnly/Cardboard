@@ -83,16 +83,63 @@ class Surface {
   removeEventListener(type,fn){this.listeners.get(type)?.delete(fn);}
   fire(type){for(const fn of this.listeners.get(type)||[])fn();}
 }
-test('foreground lifecycle covers while checking, deduplicates events and stays covered on network failure',async()=>{
-  const document=new Surface(),window=new Surface();let resolve,calls=0,covered=false,unavailable=false;
-  let state={status:'verified'};
-  const auth={get state(){return state;},subscribe(fn){fn(state);return ()=>{};},revalidate:()=>{calls++;return new Promise(r=>resolve=r);}};
-  const lifecycle=bindSessionLifecycle({auth,document,window,onSuspend:()=>covered=true,onResume:()=>covered=false,onUnavailable:()=>unavailable=true});
-  document.visibilityState='hidden';document.fire('visibilitychange');assert.equal(covered,true);
-  document.visibilityState='visible';document.fire('visibilitychange');window.fire('focus');assert.equal(calls,1);
-  state={status:'verified',suspended:true};resolve();await flush();assert.equal(covered,true);assert.equal(unavailable,true);
-  const next=lifecycle.revalidate();state={status:'verified',suspended:false};resolve();await next;assert.equal(covered,false);
-  lifecycle.dispose();window.fire('focus');assert.equal(calls,2);
+test('only returning from hidden at the 15-minute boundary starts a quiet account check',async()=>{
+  const document=new Surface(),window=new Surface();let now=0,calls=0,complete;
+  const f=fixture(async()=>{
+    calls++;
+    return calls===2?new Promise(resolve=>{complete=resolve;}):response();
+  },{now:()=>now});
+  await f.auth.refresh();
+  const notices=[];
+  const lifecycle=bindSessionLifecycle({auth:f.auth,document,now:()=>now,onStatus:value=>notices.push(value)});
+  function returnToTab(){
+    document.visibilityState='hidden';document.fire('visibilitychange');
+    document.visibilityState='visible';document.fire('visibilitychange');
+  }
+  now=899_999;returnToTab();assert.equal(calls,1);
+  now=900_000;window.fire('focus');document.fire('visibilitychange');assert.equal(calls,1);
+  returnToTab();returnToTab();
+  const explicit=lifecycle.revalidate();await flush();
+  assert.equal(calls,2);assert.deepEqual(notices,[false]);
+  assert.equal(await f.auth.getToken(),'fixture');
+  complete(response('user_A',503));assert.equal(await explicit,false);
+  assert.deepEqual(notices,[false,true]);assert.equal(f.auth.state.verifiedAt,0);
+  assert.equal(await lifecycle.revalidate(),true);assert.equal(f.auth.state.verifiedAt,900_000);
+  assert.deepEqual(notices,[false,true,false]);
+  returnToTab();assert.equal(calls,3);
+  assert.equal(await lifecycle.revalidate(),true);assert.equal(calls,4);
+  lifecycle.dispose();now=1_800_000;returnToTab();assert.equal(calls,4);
+  f.auth.dispose();
+});
+
+test('an explicit check cannot authorize an import after the session changes',async()=>{
+  const document=new Surface();let complete,calls=0;
+  const f=fixture(async()=>++calls===2?new Promise(resolve=>{complete=resolve;}):response());
+  await f.auth.refresh();
+  const lifecycle=bindSessionLifecycle({auth:f.auth,document,onStatus:()=>{}});
+  const check=lifecycle.revalidate();await flush();
+  f.clerk.session={...f.clerk.session,id:'session_B'};await f.auth.refresh();
+  complete(response());
+  assert.equal(await check,false);
+  assert.equal(f.auth.state.sessionId,'session_B');
+  lifecycle.dispose();f.auth.dispose();
+});
+
+test('a pending account check allows an authorized save to reach revision conflict handling',async()=>{
+  let complete,calls=0;
+  const f=fixture(async()=>++calls===2?new Promise(resolve=>{complete=resolve;}):response());
+  await f.auth.refresh();
+  const snapshot={version:1,boards:[{id:'b',name:'Original'}],projects:[],cards:[]};
+  const repo=new ApiBoardRepository({auth:f.auth,fetchImpl:async(_url,request)=>request.method==='PUT'
+    ? {ok:false,status:409}
+    : {ok:true,status:200,json:async()=>({snapshot,revision:'1',updatedAt:'2026-11-20T12:00:00.000Z'})}});
+  const controller=new SaveController({repository:repo,initialState:await repo.load(),mode:'database'});
+  const check=f.auth.revalidate();await flush();
+  await assert.rejects(()=>controller.save({...snapshot,boards:[{id:'b',name:'Local edit'}]}),{kind:'conflict'});
+  assert.equal(controller.status.phase,'conflict');
+  assert.equal(controller.recoverySnapshot.boards[0].name,'Local edit');
+  complete(response());await check;
+  controller.dispose();repo.dispose();f.auth.dispose();
 });
 
 test('sign-out broadcasts only a session-end ticket, never tokens or workspace data',async()=>{
@@ -178,7 +225,7 @@ test('temporary revalidation outages retain an actual failed edit and permit exp
   unsubscribe();controller.dispose();repo.dispose();f.auth.dispose();
 });
 
-test('late modal openings cannot cover the foreground verification gate',()=>{
+test('late modal openings cannot cover the explicit import verification gate',()=>{
   const stack=[];
   function dialog(name){return {name,open:false,showModal(){this.open=true;stack.push(this);},close(){this.open=false;stack.splice(stack.indexOf(this),1);}};}
   const gate=dialog('session check'),editor=dialog('late import');gate.showModal();

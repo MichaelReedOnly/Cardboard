@@ -282,6 +282,50 @@
   border-radius: inherit;
 }
 .photo-open .photo-preview { border-radius: inherit; }
+.card .card-icon { background: #fff; color: #1c1c1e; box-shadow: inset 0 0 0 1px #0002; }
+.photo-open { position: relative; }
+.photo-open .card-icon { position: absolute; inset: 8px auto auto 8px; }
+.single-todo > .card-icon { margin-bottom: 8px; }
+.card.project-colored {
+  background: var(--project-background);
+  color: var(--project-foreground);
+}
+.card.photo.project-colored, .board.compact-columns .card.photo.project-colored { padding: 8px; }
+.project-colored :is(.subtitle,.section-label,.date-tag,.week-label,.card-tools button,.add-item,.job-tracker-headings,.month-remove,.month-grip,.youtube-link) {
+  color: var(--project-foreground);
+}
+.project-colored :is(.note-body,.item-text,.week-card-text,.link-preview,.priority-box,.job-name,.job-state,.month-date) { color: #1c1c1e; }
+.project-colored :is(.link-preview small,.done .item-text) { color: #59595f; }
+.project-colored .priority-box .add-item { color: #17466f; }
+.project-colored .job-state[data-state='done'] { color: #0059af; }
+.project-colored :is(.check:not([aria-checked=true]),.todo-date) { border: 2px solid var(--project-foreground); }
+.project-colored .todo-date { background: #fff; color: #1c1c1e; }
+.project-colored .card-tools button:hover { text-decoration: underline; }
+.project-colored :is(button,a):focus-visible {
+  outline: 2px solid #111;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px #fff, 0 0 0 6px #fff;
+}
+.youtube-content { display: grid; gap: 10px; }
+.youtube-link { display: grid; gap: 6px; color: #0059af; }
+.youtube-link-label { font-size: var(--card-text, .875rem); overflow-wrap: anywhere; }
+.youtube-thumbnail {
+  position: relative;
+  display: grid;
+  place-items: center;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border-radius: 13px;
+  background: #ebebef;
+  color: #1c1c1e;
+}
+.youtube-thumbnail img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
 .photo-editor .field { margin-block: 10px; }
 .photo-editor .photo-status { margin: 0; font-size: .875rem; color: #59595f; }
 .photo-editor .photo-status:empty { display: none; }
@@ -563,7 +607,8 @@
 .session-check-pending #app, .session-check-pending .save-feedback, .session-check-pending #toast,
 .session-check-pending dialog:not(.session-gate) { visibility: hidden !important; }
 .session-gate p { line-height: 1.5; }
-.session-gate button { margin: 4px 8px 4px 0; }
+.session-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 8px 16px; background: #fff4d2; color: #382d16; }
+.session-notice p { margin: 0; }
 .migration-dialog { max-height: 85vh; overflow-y: auto; }
 .migration-dialog p { line-height: 1.5; overflow-wrap: anywhere; }
 .migration-dialog button { margin: 4px 8px 4px 0; }

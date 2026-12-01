@@ -77,7 +77,7 @@ export function createAuthController({clerk,fetchImpl=globalThis.fetch,channel=n
   function verified(userId,session){
     verifiedSession=session;pendingSession=null;blockedIdentity=null;
     scheduleExpiry();
-    publish({status:'verified',signedIn:true,suspended:false,userId,sessionId:session.id,
+    publish({status:'verified',signedIn:true,suspended:false,userId,sessionId:session.id,verifiedAt:now(),
       label:session.user?.primaryEmailAddress?.emailAddress || clerk.user?.primaryEmailAddress?.emailAddress || userId});
   }
   async function refresh(){

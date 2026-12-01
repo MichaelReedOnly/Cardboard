@@ -1,9 +1,41 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { LocalBoardRepository } from '../src/storage.js';
-import { moveCard, validateState, parseItems } from '../src/model.js';
+import { moveCard, validateState, parseItems, parseYouTubeUrl } from '../src/model.js';
 const initial = () => ({version:1,boards:[{id:'b',name:'All'}],projects:[],cards:[{id:'a',boardId:'b',title:'First',type:'note',projectId:null,date:'',pinned:false,items:[],body:'hello'},{id:'c',boardId:'b',title:'Second',type:'note',projectId:null,date:'',pinned:false,items:[],body:''}]});
 function memory(){const m=new Map();return {getItem:k=>m.get(k)??null,setItem:(k,v)=>m.set(k,v)};}
+test('YouTube links normalize supported formats and reject other destinations', () => {
+  const id = 'M7lc1UVf-VE';
+  const url = `https://www.youtube.com/watch?v=${id}`;
+  for (const link of [url,`https://youtube.com/watch?v=${id}&t=14`,
+    `https://m.youtube.com/watch?v=${id}`,`https://www.youtu.be/${id}?si=example`,
+    `https://youtu.be/${id}`,`https://youtube.com/shorts/${id}`]) {
+    assert.deepEqual(parseYouTubeUrl(link),{id,url});
+  }
+  for (const link of ['',`http://youtu.be/${id}`,`https://youtube.com.example/watch?v=${id}`,
+    `https://user:password@youtube.com/watch?v=${id}`,`https://youtu.be:444/${id}`,
+    'https://youtube.com/playlist?list=abc','https://youtube.com/@example',
+    'https://youtube.com/watch?v=short',`https://youtu.be/${id}/extra`]) {
+    assert.equal(parseYouTubeUrl(link),null);
+  }
+});
+
+test('YouTube backups preserve card properties and reject invalid video links', async () => {
+  const state = initial();
+  Object.assign(state.cards[0], {
+    type:'youtube',title:'YouTube video',url:'https://www.youtube.com/watch?v=M7lc1UVf-VE',
+    body:'Watch later',date:'2026-11-29',pinned:true
+  });
+  const repo = new LocalBoardRepository(memory(),initial());
+  await repo.importJSON(JSON.stringify(state));
+  const backup = JSON.parse(await repo.exportJSON());
+  assert.deepEqual(backup,state);
+  for(const url of [undefined,'','https://example.com/']){
+    state.cards[0].url = url;
+    await assert.rejects(repo.importJSON(JSON.stringify(state)));
+    assert.deepEqual(await repo.load(),backup);
+  }
+});
 test('Month backups preserve task order and date entries', async () => {
   const state = initial();
   Object.assign(state.cards[0], {type:'month',items:[

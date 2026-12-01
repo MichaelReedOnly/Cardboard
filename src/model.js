@@ -1,6 +1,24 @@
 import {FOCUS_MINUTES} from './pomodoro.js';
 
 export const clone = value => structuredClone(value);
+const youtubeHosts = new Set(['youtube.com','www.youtube.com','m.youtube.com']);
+const youtubeShortHosts = new Set(['youtu.be','www.youtu.be']);
+
+export function parseYouTubeUrl(value) {
+  if(typeof value!=='string')return null;
+  let link;
+  try { link = new URL(value); } catch { return null; }
+  if(link.protocol!=='https:' || link.username || link.password || link.port)return null;
+  let id;
+  if(youtubeShortHosts.has(link.hostname)){
+    id = link.pathname.match(/^\/([^/]+)\/?$/)?.[1];
+  }else if(youtubeHosts.has(link.hostname)){
+    id = link.pathname==='/watch' ? link.searchParams.get('v')
+      : link.pathname.match(/^\/shorts\/([^/]+)\/?$/)?.[1];
+  }
+  if(!id || !/^[A-Za-z0-9_-]{11}$/.test(id))return null;
+  return {id,url:`https://www.youtube.com/watch?v=${id}`};
+}
 export const MAX_COLUMNS = 8;
 export const MIN_CARD_TEXT = 12;
 export const MAX_CARD_TEXT = 22;
@@ -145,7 +163,7 @@ export function validateState(s) {
   }
   for(const c of s.cards){
     id(c.id);str(c.title);str(c.body);str(c.date);
-    if(!c.title.trim()||!boards.has(c.boardId)||!['note','checklist','today','week','week-card','month','link','post-it','photo','single-todo','pomodoro','job-tracker','priorities'].includes(c.type)||typeof c.pinned!=='boolean'||!Array.isArray(c.items))fail();
+    if(!c.title.trim()||!boards.has(c.boardId)||!['note','checklist','today','week','week-card','month','link','youtube','post-it','photo','single-todo','pomodoro','job-tracker','priorities'].includes(c.type)||typeof c.pinned!=='boolean'||!Array.isArray(c.items))fail();
     if (c.type === 'pomodoro' && c.pomodoroMinutes !== undefined && !FOCUS_MINUTES.includes(c.pomodoroMinutes)) fail();
     if (c.type === 'single-todo' && c.todoDone !== undefined && typeof c.todoDone !== 'boolean') fail();
     if (c.type === 'photo') {
@@ -157,6 +175,7 @@ export function validateState(s) {
     if(c.date && (!/^\d{4}-\d{2}-\d{2}$/.test(c.date)||Number.isNaN(Date.parse(c.date))))fail();
     if (c.projectId!==null && (c.type==='single-todo' || !s.projects.some(p=>p.id===c.projectId))) fail();
     if(c.url!==undefined){str(c.url);if(c.url){try{const u=new URL(c.url);if(!['https:','http:'].includes(u.protocol)||!u.hostname)fail();}catch{fail();}}}
+    if(c.type==='youtube' && !parseYouTubeUrl(c.url))fail();
     for(const item of c.items){
       id(item.id);str(item.text);if(typeof item.done!=='boolean')fail();if(item.label!==undefined)str(item.label);
       if(c.type==='job-tracker' && (!item.text.trim() || typeof item.jobState!=='string'
@@ -221,6 +240,7 @@ export function balanceColumns(cards, count) {
         + (card.type === 'week' ? 100 : 0)
         + (card.type === 'week-card' ? 90 + (WEEK_DAYS.length-card.items.length)*43 : 0)
         + (card.type === 'month' ? 90 : 0)
+        + (card.type === 'youtube' ? 140 : 0)
         + (card.type === 'priorities' ? 100 : 0)
         + (card.type === 'today' ? 88 : 0)
         + (card.type === 'pomodoro' ? 150 : 0)

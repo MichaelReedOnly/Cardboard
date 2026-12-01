@@ -4,6 +4,7 @@ import {mountAuthScreen} from './auth-view.js';
 import {createWorkspaceSession,createEmptyWorkspace} from './workspace-session.js';
 import {SaveController,saveSummary,shouldWarnBeforeLeaving,snapshotsEqual} from './save-controller.js';
 import {createPendingControlLock,dirtyFormForEvent} from './save-controls.js';
+import {parseYouTubeUrl} from './model.js';
 import {MONTH_TASK_LIMIT,WEEK_DAYS,WEEK_DAY_LINE_LIMIT,weekDayLineCount} from './model.js';
 import {renderRecoveryDialog,recoveryChoicePrompt} from './recovery-view.js';
 import {bindSessionLifecycle,openDialogUnderSessionGate} from './session-lifecycle.js';
@@ -17,6 +18,7 @@ import {balanceColumns,cardTextSize,clone,displayColumnCount,getColumns,isPhotoS
 const paths={photo:'M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z M11 9a2 2 0 1 1-4 0 2 2 0 0 1 4 0 M6 21l8-8a2 2 0 0 1 3 0l4 4',search:'M21 21l-5-5 M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0',more:'M5 12h.01 M12 12h.01 M19 12h.01',user:'M20 21a8 8 0 0 0-16 0 M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0',plus:'M12 4v16 M4 12h16',down:'M6 9l6 6 6-6',close:'M6 6l12 12 M18 6L6 18',check:'M5 12l4 4L19 6',sun:'M12 2v2 M12 20v2 M2 12h2 M20 12h2 M5 5l1.5 1.5 M17.5 17.5L19 19 M5 19l1.5-1.5 M17.5 6.5L19 5 M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0',calendar:'M4 5h16v16H4z M8 2v6 M16 2v6 M4 10h16 M8 14h2 M14 14h2 M8 17h2',note:'M6 2h9l4 4v16H6z M14 2v6h5 M9 12h7 M9 15h7 M9 18h5',link:'M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-2 2 M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l2-2',pin:'M9 3h6 M10 3v6l-4 5h12l-4-5V3 M12 14v7',up:'M6 14l6-6 6 6'};
 paths.trash = 'M4 7h16 M9 7V4h6v3 M6 7l1 13h10l1-13 M10 10v7 M14 10v7';
 paths.grip = 'M9 6h.01 M15 6h.01 M9 12h.01 M15 12h.01 M9 18h.01 M15 18h.01';
+paths.play = 'M8 5l12 7-12 7z';
 function icon(name){const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');const p=document.createElementNS(svg.namespaceURI,'path');p.setAttribute('d',paths[name]||paths.note);svg.append(p);return svg;}
 function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e;}
 function button(label,cls,action,iconName){const b=el('button',cls,iconName?undefined:label);b.type='button';b.setAttribute('aria-label',label);if(label==='Cancel'||cls?.split(' ').includes('close')||cls==='quick-close')b.dataset.saveAllowed='true';if(iconName)b.append(icon(iconName));b.onclick=action;return b;}
@@ -50,6 +52,25 @@ const quickActions = el('dialog','quick-actions');
 quickActions.id = 'quick-actions';
 quickActions.setAttribute('aria-label','Quick actions');
 document.body.append(quickActions);
+const openDialogs=new Set();
+const sessionNotice=el('section','session-notice');
+const sessionNoticeText='Cardboard couldn’t check your session. Edits stay in this tab. Retry to resume saving.';
+const sessionMessage=el('p','',sessionNoticeText);
+sessionMessage.setAttribute('role','status');
+const retrySession=button('Retry','secondary',async()=>{
+ if(retrySession.hasAttribute('aria-disabled'))return;
+ retrySession.setAttribute('aria-disabled','true');
+ try{await sessionLifecycle?.revalidate();}
+ finally{retrySession.removeAttribute('aria-disabled');}
+});
+retrySession.setAttribute('aria-label','Retry account check');
+sessionNotice.append(sessionMessage,retrySession);
+for(const dialog of [editor,settings,quickActions,recoveryDialog,migrationDialog]){
+ dialog.addEventListener('close',()=>{
+  if(!dialog.open)openDialogs.delete(dialog);
+  syncSessionNotice();
+ });
+}
 
 const newCardAction = button('New card','quick-pill',()=>{
   quickActions.close();
@@ -136,7 +157,7 @@ async function change(fn,message,afterSave){
 async function persistSnapshot(next,message,afterSave,replacePomodoros=false){
  const active=repository,controller=saveController;
  if(!active||!controller)return false;
- if(!sessionUiReady()){showError({message:'Verify your session before saving changes.'});return false;}
+ if(!accountRequestsReady())return false;
  if(busy){showError({message:'A save is in progress. Wait for it to finish, then try that action again.'});return false;}
  const previous=controller.acknowledgedSnapshot;
  if(replacePomodoros)pomodoroReplacement=next;
@@ -184,7 +205,7 @@ function applyRecoveredSnapshot(snapshot,closeEditors=false){
 async function performRecovery(controller,action,onResult){
  const active=repository;
  if(!controller||controller!==saveController||!active)return;
- if(!sessionUiReady())return;
+ if(!accountRequestsReady())return;
  if(controller.status.pending){toast('Wait for the current workspace request to finish.',true);return;}
  try{
   const result=await action();
@@ -221,17 +242,10 @@ function refreshRecoveryDialog(controller){
   onDownload:()=>downloadRecovery(controller),onClose:()=>{if(controller===saveController)recoveryDialog.close();},
  });
 }
-function showSessionGate(unavailable=false){
+function showSessionGate(){
  stopPomodoroTicks();
- const auth=boardAuth;
  document.documentElement.classList.add('session-check-pending');
- sessionGate.replaceChildren(el('h2','','Checking your account'));
- const message=el('p','',unavailable?'Your session could not be checked. Your edits remain in this tab while it stays open. Retry to continue.':'Verifying your account before showing your workspace…');
- message.setAttribute('role','status');sessionGate.append(message);
- if(unavailable)sessionGate.append(
-  button('Retry','primary',()=>{if(boardAuth===auth)return sessionLifecycle?.revalidate();}),
-  button('Sign out','secondary',()=>{if(boardAuth===auth)return signOutBoard();})
- );
+ sessionGate.replaceChildren(el('h2','','Checking your account'),el('p','','Verifying your account before importing…'));
  if(!sessionGate.open)sessionGate.showModal();
 }
 function resumeSessionUi(){
@@ -239,7 +253,26 @@ function resumeSessionUi(){
  if(sessionGate.open)sessionGate.close();sessionGate.replaceChildren();
  refreshPomodoroTimers();
 }
-function sessionUiReady(){return !sessionGate.open && (storageMode==='local'||(boardAuth?.state.status==='verified'&&!boardAuth.state.suspended));}
+function sessionUiReady(){return !sessionGate.open && (storageMode==='local'||boardAuth?.state.status==='verified');}
+function syncSessionNotice(){
+ if(boardAuth?.state.status!=='verified'||!boardAuth.state.suspended){sessionNotice.remove();return;}
+ const target=[...openDialogs].findLast(dialog=>dialog.open)??app;
+ if(sessionNotice.parentNode!==target)target.prepend(sessionNotice);
+}
+function accountRequestsReady(){
+ if(!sessionUiReady())return false;
+ if(!boardAuth?.state.suspended)return true;
+ syncSessionNotice();
+ showError({message:sessionNoticeText});
+ return false;
+}
+async function verifyImport(ticket){
+ const lifecycle=sessionLifecycle;
+ if(!lifecycle || sessionGate.open || !ticket.matches(importOwnerContext()))return false;
+ showSessionGate();
+ try{return await lifecycle.revalidate() && ticket.matches(importOwnerContext());}
+ finally{if(sessionLifecycle===lifecycle)resumeSessionUi();}
+}
 function importOwnerContext(){return {auth:storageMode==='database'?boardAuth:null,repository,saveController};}
 function canStartImport(){
  if(!repository||!saveController||!sessionUiReady())return false;
@@ -255,7 +288,7 @@ function closeMigration(force=false){
  const previous=migrationSession;migrationSession=null;previous?.dispose();
  if(migrationDialog.open)migrationDialog.close();migrationDialog.replaceChildren();return true;
 }
-function migrationStillActive(current){return current===migrationSession && storageMode==='database' && sessionUiReady();}
+function migrationStillActive(current){return current===migrationSession && storageMode==='database' && accountRequestsReady();}
 function refreshMigrationDialog(){
  const current=migrationSession;if(!current)return;
  renderMigrationDialog(migrationDialog,{
@@ -268,6 +301,7 @@ function refreshMigrationDialog(){
   onChooseBackup:()=>{if(migrationStillActive(current) && closeMigration())chooseBackupFile();},
   onClose:()=>{if(current===migrationSession)closeMigration();},
  });
+ syncSessionNotice();
 }
 async function beginMigration(text,label,ticket){
  if(!ticket.matches(importOwnerContext())||storageMode!=='database'||!canStartImport()||!closeMigration())return;
@@ -275,9 +309,10 @@ async function beginMigration(text,label,ticket){
  migrationSession=current;showDialog(migrationDialog);
  try{await current.prepare(text,label);}catch{if(current===migrationSession)refreshMigrationDialog();}
 }
-function importLocalWorkspace(){
+async function importLocalWorkspace(){
  if(storageMode!=='database'||!canStartImport())return;
  const ticket=captureMigrationOwner(importOwnerContext());
+ if(!await verifyImport(ticket)||!canStartImport())return;
  let raw;try{raw=readLocalWorkspaceJSON(window.localStorage);}catch{showError({message:'This browser’s local Cardboard data could not be read. Import a JSON backup instead.'});return;}
  if(raw===null){
   if(!closeMigration())return;
@@ -331,9 +366,11 @@ function syncSaveUi(){
  }
  if(recoveryDialog.open && controller)refreshRecoveryDialog(controller);
  if(migrationDialog.open && migrationSession)refreshMigrationDialog();
+ syncSessionNotice();
  lockSaveControls([app,editor,settings,quickActions,saveFeedback,recoveryDialog,migrationDialog],!!status?.pending);
 }
 function showDialog(dialog){
+ openDialogs.delete(dialog);openDialogs.add(dialog);
  openDialogUnderSessionGate(dialog,sessionGate,syncSaveUi);
 }
 function clearDirtyForms(dialog){for(const form of dirtyForms)if(dialog.contains(form))dirtyForms.delete(form);}
@@ -1068,8 +1105,46 @@ function jobTrackerEditor(card) {
   })).filter(job=>job.text)};
 }
 
+function renderYouTube(card) {
+  const video = parseYouTubeUrl(card.url);
+  const content = el('div','youtube-content');
+  if(video){
+    const link = el('a','youtube-link');
+    link.href = video.url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    const preview = el('span','youtube-thumbnail');
+    const image = el('img');
+    image.alt = '';
+    image.loading = 'lazy';
+    image.referrerPolicy = 'no-referrer';
+    image.addEventListener('error',()=>image.remove(),{once:true});
+    image.src = `https://i.ytimg.com/vi/${video.id}/hqdefault.jpg`;
+    preview.append(icon('play'),image);
+    link.append(preview,el('span','youtube-link-label','Open on YouTube'));
+    content.append(link);
+  }
+  if(card.body)content.append(el('div','note-body',card.body));
+  return content;
+}
+
+function cardForeground(background){
+ const [red,green,blue]=background.slice(1).match(/../g).map(hex=>{
+  const channel=parseInt(hex,16)/255;
+  return channel<=0.04045?channel/12.92:((channel+0.055)/1.055)**2.4;
+ });
+ const luminance=0.2126*red+0.7152*green+0.0722*blue;
+ return luminance>=Math.sqrt(0.05*1.05)-0.05?'#000':'#fff';
+}
+
 function renderCard(c,count,canArrangeColumns){
  const card=el('article',`card ${c.type}`);card.dataset.id=c.id;card.draggable=canArrangeColumns;card.setAttribute('aria-label',c.title);
+ const project=state.projects.find(project=>project.id===c.projectId);
+ if(project && c.type!=='post-it'){
+   card.classList.add('project-colored');
+   card.style.setProperty('--project-background',project.color);
+   card.style.setProperty('--project-foreground',cardForeground(project.color));
+ }
  const canSwap = () => dragId && dragId!==c.id
    && state.cards.some(card=>card.id===dragId && card.pinned===c.pinned);
  card.ondragstart = event => {
@@ -1093,13 +1168,20 @@ function renderCard(c,count,canArrangeColumns){
    endDrag();
    change(next=>swapCardsInColumns(next,boardId,count,cardId,c.id),'Cards swapped');
  };
+ const isWeek = ['week','week-card'].includes(c.type);
+ const type = isTodayCard(c) ? 'sun' : isWeek || c.type==='month' ? 'calendar'
+   : c.type==='youtube' ? 'play' : c.type==='link' ? 'link'
+   : c.type==='photo' ? 'photo' : c.type==='single-todo' ? 'check' : 'note';
+ const badge=el('span','card-icon');
+ badge.append(icon(type));
  if (c.type === 'photo') {
    const open = button(`Edit ${c.title}`,'photo-open',()=>openEditor(c.id));
-   open.replaceChildren(photoPreview(c.photoSource,c.title));
+   open.replaceChildren(photoPreview(c.photoSource,c.title),badge);
    card.append(open);
    return card;
  }
  if (c.type === 'single-todo') {
+   card.append(badge);
    const row = el('div','todo-row');
    if (c.date) {
      const date = new Date(`${c.date}T12:00:00`);
@@ -1128,16 +1210,9 @@ function renderCard(c,count,canArrangeColumns){
  } else {
  const top = el('div','card-top');
  const head = el('div','card-header');
- const isWeek = ['week','week-card'].includes(c.type);
- const type = isTodayCard(c) ? 'sun' : isWeek || c.type==='month' ? 'calendar'
-   : c.type==='link' ? 'link' : 'note';
- const badge = el('span',`card-icon ${type}`);
- badge.append(icon(type));
  head.append(badge,el('h2','card-title',c.title));
  head.onclick = ()=>openEditor(c.id);
- const p = state.projects.find(p=>p.id===c.projectId);
- if(p)badge.style.backgroundColor = p.color;
- const subtitle = p?.name || (isTodayCard(c) ? 'Three things. The rest can wait.'
+ const subtitle = project?.name || (isTodayCard(c) ? 'Three things. The rest can wait.'
      : isWeek ? 'Three things a day. No more.'
      : c.type==='month' ? 'What has to be done before it ends.'
      : c.type==='link' ? 'Save a page. See it at a glance.'
@@ -1157,6 +1232,8 @@ function renderCard(c,count,canArrangeColumns){
      card.append(group);
    }
    if(c.body)card.append(el('div','note-body',c.body));
+ }else if(c.type==='youtube'){
+   card.append(renderYouTube(c));
  }else if(c.type==='month'){
    card.append(renderMonth(c));
    if(c.body)card.append(el('div','note-body',c.body));
@@ -1403,6 +1480,7 @@ function openEditor(id,focusField){
  form.elements.type.add(new Option('Today','today',false,isTodayCard(c)));
  form.elements.type.add(new Option('Week','week-card',false,c.type==='week-card'));
  form.elements.type.add(new Option('Month','month',false,c.type==='month'));
+ form.elements.type.add(new Option('YouTube','youtube',false,c.type==='youtube'));
  const pomodoroMinutes=field(form,'Default focus duration','pomodoroMinutes',c.pomodoroMinutes??DEFAULT_FOCUS_MINUTES,'select',
    FOCUS_MINUTES.map(minutes=>[minutes,`${minutes} min`]));
  const row = el('div','field-row');
@@ -1451,7 +1529,7 @@ function openEditor(id,focusField){
    const type = form.elements.type.value;
    const isTodo = type === 'single-todo';
    const isPhoto = type === 'photo';
-   const defaultTitle = type==='job-tracker' ? jobTrackerTitle : type==='priorities' ? prioritiesTitle : type==='today' ? 'Today' : type==='week-card' ? 'Week' : type==='month' ? 'Month' : '';
+   const defaultTitle = type==='job-tracker' ? jobTrackerTitle : type==='priorities' ? prioritiesTitle : type==='today' ? 'Today' : type==='week-card' ? 'Week' : type==='month' ? 'Month' : type==='youtube' ? 'YouTube video' : '';
    title.required = !isTodo && !defaultTitle;
    title.placeholder = defaultTitle;
    title.parentElement.hidden = isTodo;
@@ -1474,7 +1552,11 @@ function openEditor(id,focusField){
    today.panel.hidden = type!=='today';
    week.panel.hidden = type!=='week-card';
    month.panel.hidden = type!=='month';
-   url.parentElement.hidden = type !== 'link';
+   url.parentElement.hidden = !['link','youtube'].includes(type);
+   url.parentElement.firstChild.textContent = type==='youtube' ? 'YouTube video URL' : 'Link address';
+   url.type = type==='youtube' ? 'text' : 'url';
+   url.inputMode = 'url';
+   url.placeholder = type==='youtube' ? 'https://www.youtube.com/watch?v=…' : 'https://';
  };
  form.elements.type.onchange = () => {
    if (form.elements.type.value === 'photo' && !title.value.trim()) title.value = 'Photo';
@@ -1491,12 +1573,19 @@ function openEditor(id,focusField){
   if (type === 'single-todo' && !task) { error.textContent = 'Enter one thing to do.'; return; }
   if (title.required && !title.value.trim()) { error.textContent = 'Give your card a title.'; return; }
   if (type === 'link' && url.value && !/^https?:\/\//i.test(url.value)) { error.textContent = 'Use an https:// or http:// address.'; return; }
+  const video = type==='youtube' ? parseYouTubeUrl(url.value.trim()) : null;
+  if(type==='youtube' && !video){
+    error.textContent = 'Enter an HTTPS link to a YouTube video or Short.';
+    url.focus();
+    return;
+  }
   let photoValues = {};
   if (type==='photo') {
     try { photoValues = photo.values(); } catch (err) { error.textContent = err.message; return; }
   }
   const cardTitle = type === 'single-todo' ? task.replace(/\s+/g,' ').slice(0,200) : title.value.trim() || title.placeholder;
   const updated={...c,...photoValues,...(type==='single-todo'?{todoDone}:{}),...(type==='post-it'?postIt.values():{}),title:cardTitle,type,projectId:type==='single-todo'?null:project.value||null,date:date.value,body:body.value,pinned:pin.checked,url:type==='link'?url.value:'',items:['week','checklist'].includes(type)?parseItems(list.value,type,c.items):[]};
+  if(video)updated.url=video.url;
   if(type==='pomodoro')updated.pomodoroMinutes=Number(pomodoroMinutes.value);
   else delete updated.pomodoroMinutes;
   if(type==='job-tracker')updated.items=jobTracker.values();
@@ -1591,7 +1680,7 @@ document.querySelector('#import-file').onchange=async e=>{
  const ticket=pendingImportTicket;pendingImportTicket=null;const file=e.target.files[0];e.target.value='';
  if(!file||!ticket||!ticket.matches(importOwnerContext()))return;
  const active=ticket.repository;
- if(storageMode==='database')await sessionLifecycle?.revalidate();
+ if(storageMode==='database'&&!await verifyImport(ticket))return;
  if(!ticket.matches(importOwnerContext())||!sessionUiReady())return;
  if(file.size>5_000_000){toast('Choose a backup smaller than 5 MB.',true);return;}
  try{
@@ -1633,8 +1722,9 @@ async function startLocalBoard(attempt){
  repository=current;state=loaded;boardId=state.boards[0].id;startPomodoroStore('local');initializeSaveController();render();
 }
 function stopDatabaseSession(){
- sessionLifecycle?.dispose();sessionLifecycle=null;resumeSessionUi();
+ sessionLifecycle?.dispose();sessionLifecycle=null;
  workspaceSession?.dispose();workspaceSession=null;boardAuth=null;
+ resumeSessionUi();syncSessionNotice();
 }
 function showWorkspaceStatus(event){
  clearPrivateState();
@@ -1659,7 +1749,7 @@ async function start(){
     onSessionChange:account=>{if(account.status!=='verified'){stopDatabaseSession();clearPrivateState();}},
     onVerified:(auth,account)=>{
      boardAuth=auth;
-     sessionLifecycle??=bindSessionLifecycle({auth,onSuspend:()=>showSessionGate(),onResume:resumeSessionUi,onUnavailable:()=>showSessionGate(true)});
+     sessionLifecycle??=bindSessionLifecycle({auth,onStatus:syncSessionNotice});
      if(!account.suspended)workspaceSession??=createWorkspaceSession({auth,onChange:showWorkspaceStatus});
     },
    });

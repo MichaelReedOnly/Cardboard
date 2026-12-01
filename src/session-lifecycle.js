@@ -1,33 +1,38 @@
-/** Cover private UI until same-session foreground verification succeeds. */
+const VERIFICATION_INTERVAL_MS=15*60*1000;
+
+/** Keep explicit import verification above any dialog opened while it runs. */
 export function openDialogUnderSessionGate(dialog,gate,afterOpen) {
   dialog.showModal();afterOpen();
   // A late file/editor callback must not strand Retry beneath an invisible modal.
   if(dialog!==gate && gate.open){gate.close();gate.showModal();}
 }
 
-export function bindSessionLifecycle({auth,document=globalThis.document,window=globalThis.window,onSuspend,onResume,onUnavailable}) {
+export function bindSessionLifecycle({auth,document=globalThis.document,now=Date.now,onStatus}) {
   let stopped=false,pending;
+  let wasHidden=document.visibilityState==='hidden';
   async function revalidate(){
-    if(stopped || document.visibilityState==='hidden')return;
-    if(pending)return pending;
-    if(auth.state.status!=='verified'){onResume();return;}
-    onSuspend();
-    pending=(async()=>{
-      try{
-        await auth.revalidate();
-        if(stopped || document.visibilityState==='hidden')return;
-        if(auth.state.status==='verified' && auth.state.suspended)onUnavailable();else onResume();
-      }catch{if(!stopped && document.visibilityState!=='hidden')onUnavailable();}
-    })().finally(()=>{pending=null;});
-    return pending;
+    const {status,userId,sessionId}=auth.state;
+    if(stopped || status!=='verified')return false;
+    if(pending && pending.userId===userId && pending.sessionId===sessionId)return pending.result;
+    const check={userId,sessionId};
+    pending=check;
+    check.result=(async()=>{
+      await auth.revalidate();
+      const current=auth.state;
+      return !stopped && current.status==='verified' && !current.suspended &&
+        current.userId===userId && current.sessionId===sessionId;
+    })().finally(()=>{if(pending===check)pending=null;});
+    return check.result;
   }
-  const visible=()=>{if(document.visibilityState==='hidden')onSuspend();else void revalidate();};
-  const focus=()=>{void revalidate();};
-  document.addEventListener('visibilitychange',visible);window.addEventListener('focus',focus);
+  const visible=()=>{
+    const returned=wasHidden && document.visibilityState==='visible';
+    wasHidden=document.visibilityState==='hidden';
+    const state=auth.state;
+    if(returned && state.status==='verified' && now()-state.verifiedAt>=VERIFICATION_INTERVAL_MS)void revalidate();
+  };
+  document.addEventListener('visibilitychange',visible);
   const unsubscribe=auth.subscribe(state=>{
-    if(stopped)return;
-    if(state.status==='verified' && state.suspended){onSuspend();if(document.visibilityState!=='hidden')onUnavailable();}
-    else if(!pending && document.visibilityState!=='hidden')onResume();
+    if(!stopped)onStatus(state.status==='verified' && state.suspended);
   });
-  return {revalidate,dispose(){stopped=true;unsubscribe?.();document.removeEventListener('visibilitychange',visible);window.removeEventListener('focus',focus);}};
+  return {revalidate,dispose(){stopped=true;unsubscribe();document.removeEventListener('visibilitychange',visible);}};
 }

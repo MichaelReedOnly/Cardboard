@@ -17,8 +17,8 @@ Updated November 20, 2026. Manual checks below are tracked separately from autom
 | V-09 | 3.3.7 | Clean sign-out and dirty/pending sign-out: cancel preserves work; proceed clears private UI and recovery. Download needed data first. | Pending |
 | V-10 | 3.3.7 | Expiry or rejected session during load/save/recovery clears private data, stops writes and offers sign-in. | Pending |
 | V-11 | 3.3.7 | Same-profile cross-tab sign-out covers/clears the matching session without affecting unrelated sessions. | Pending |
-| V-12 | 3.3.7 | Return to a background tab and Back/Forward restoration verify identity before exposing private content. | Pending |
-| V-13 | 3.3.7 | Offline foreground check covers UI and keeps same-session edits; Retry restores them after verification. | Pending |
+| V-12 | 3.3.7 | Focus a visible board on a second monitor and confirm no check. Return to a hidden tab before and after 15 minutes and confirm only the latter starts a quiet check. Back/Forward restoration verifies before loading private content. | Pending |
+| V-13 | 3.3.7 | Fail a quiet check with a dirty editor open. Keep typing, reach Retry via keyboard, and save after verification succeeds. Confirm a second instance can still trigger save conflict recovery. | Pending |
 | V-14 | 3.3.7 | Switch accounts during pending load/save/export/import/recovery; no old completion alters the new account. | Deferred to Production |
 | V-15 | 3.3.8 | Import local cards: verify source/destination account and counts; download both backups and cancel. Source and account stay unchanged. | Pending |
 | V-16 | 3.3.8 | Confirm an import into a disposable account workspace, reload, and verify all boards/projects/cards; verify original local data remains intact. Download needed data first. | Pending |

@@ -89,7 +89,12 @@ export class ApiBoardRepository {
     const perform=async()=>{
       let token;
       try {token=await this.#auth.getToken();}
-      catch {throw new ApiStorageError('auth','Sign in again before accessing your workspace.');}
+      catch {
+        const message=this.#auth.state.suspended
+          ? 'Cardboard couldn’t check your session. Retry the account check before accessing your workspace.'
+          : 'Sign in again before accessing your workspace.';
+        throw new ApiStorageError('auth',message);
+      }
       this.#assertActive();
       // A timed-out token request must not transmit later when it eventually resolves.
       if (controller.signal.aborted) throw new ApiStorageError('network','Workspace request timed out.');
