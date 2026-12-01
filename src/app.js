@@ -5,6 +5,7 @@ import {createWorkspaceSession,createEmptyWorkspace} from './workspace-session.j
 import {SaveController,saveSummary,shouldWarnBeforeLeaving,snapshotsEqual} from './save-controller.js';
 import {createPendingControlLock,dirtyFormForEvent} from './save-controls.js';
 import {parseYouTubeUrl} from './model.js';
+import {activeBoardCards,archiveCard,restoreCard} from './model.js';
 import {MONTH_TASK_LIMIT,WEEK_DAYS,WEEK_DAY_LINE_LIMIT,weekDayLineCount} from './model.js';
 import {renderRecoveryDialog,recoveryChoicePrompt} from './recovery-view.js';
 import {bindSessionLifecycle,openDialogUnderSessionGate} from './session-lifecycle.js';
@@ -345,7 +346,7 @@ function syncSaveUi(){
  const controller=saveController,status=controller?.status;
  const phase=dirtyForms.size && status && !status.pending && !status.dirty?'editing':status?.phase;
  const footer=app.querySelector('.footer.saved');
- if(footer && state && status)footer.textContent=saveSummary(state.cards.filter(c=>c.boardId===boardId).length,storageMode,phase);
+ if(footer && state && status)footer.textContent=saveSummary(activeBoardCards(state,boardId).length,storageMode,phase);
  const announcement=status?saveSummary(0,storageMode,phase).split(' · ')[1]:'';
  if(saveAnnouncement.textContent!==announcement)saveAnnouncement.textContent=announcement;
  app.setAttribute('aria-busy',String(status?.pending||false));
@@ -442,7 +443,7 @@ function chooseColumn(card, count) {
 }
 const dateKey=(offset=0)=>{const d=new Date();d.setDate(d.getDate()+offset);return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;};
 function boardCards() {
-  return state.cards.filter(card=>card.boardId===boardId).sort((a,b)=>
+  return activeBoardCards(state,boardId).sort((a,b)=>
     Number(b.pinned)-Number(a.pinned)
     || (sort==='title' ? a.title.localeCompare(b.title) : sort==='date' ? (a.date||'9999').localeCompare(b.date||'9999') : 0));
 }
@@ -546,7 +547,7 @@ function updatePomodoroAfterSave(previous,saved){
    pomodoroStore?.clear();
    pomodoroTests.clear();
  }else{
-   const remaining=new Set(saved?.cards.filter(card=>card.type==='pomodoro').map(card=>card.id));
+   const remaining=new Set(saved?.cards.filter(card=>card.type==='pomodoro'&&card.archivedAt===undefined).map(card=>card.id));
    for(const card of previous.cards){
      if(card.type==='pomodoro' && !remaining.has(card.id)){
        pomodoroStore?.remove(card.id);
@@ -685,6 +686,7 @@ function render(){
  }
  if (focusedFilter) Array.from(app.querySelectorAll('[data-filter-key]')).find(control=>control.dataset.filterKey===focusedFilter)?.focus();
  if(focusSearch){const input=document.querySelector('#search');input?.focus();try{input?.setSelectionRange(cursor,cursor);}catch{}}
+ if(settings.open && settings.querySelector('.archive-list'))renderArchiveList();
  syncSaveUi();
  refreshPomodoroTimers();
 }
@@ -1565,7 +1567,14 @@ function openEditor(id,focusField){
  updateType();
  const pinLabel=el('label','form-check');const pin=el('input');pin.type='checkbox';pin.checked=c.pinned;pinLabel.append(pin,document.createTextNode('Pin to the top'));form.append(pinLabel);
  const error=el('p','error');error.setAttribute('role','alert');form.append(error);const actions=el('div','dialog-actions');
- if(existing)actions.append(button('Delete card','danger',()=>confirmDelete(c)));actions.append(button('Cancel','secondary',()=>requestDialogClose(editor)));const save=el('button','primary','Save card');save.type='submit';actions.append(save);form.append(actions);
+ if(existing){
+  actions.append(button('Delete card','danger',()=>confirmDelete(c)),
+   button('Archive card','secondary',async()=>{
+    if(dirtyForms.has(form)&&!window.confirm('Archive the last saved version of this card and discard unsaved edits?'))return;
+    if(await change(s=>archiveCard(s,c.id),`“${c.title}” moved to Archive`))editor.close();
+   }));
+ }
+ actions.append(button('Cancel','secondary',()=>requestDialogClose(editor)));const save=el('button','primary','Save card');save.type='submit';actions.append(save);form.append(actions);
  form.onsubmit=async e=>{
   e.preventDefault();
   const type = form.elements.type.value;
@@ -1621,6 +1630,7 @@ function openEditor(id,focusField){
   const active=repository,controller=saveController;save.disabled=true;
   const ok=await change(s=>{
    const i=s.cards.findIndex(x=>x.id===c.id);
+   if(i>=0 && s.cards[i].archivedAt!==undefined)throw Error('Resolve the archive save before editing this card.');
    if(i<0){
     s.cards.push(updated);
     if(type==='pomodoro'){
@@ -1649,6 +1659,40 @@ function openEditor(id,focusField){
  else (focusField==='date'?date:c.type==='single-todo'?body:title).focus();
 }
 function confirmDelete(c){dialogHead(settings,'Delete this card?');settings.append(el('p','hint',`“${c.title}” will be removed from ${storageMode==='database'?'your account':'this device'}.`));const actions=el('div','dialog-actions');actions.append(button('Keep card','secondary',()=>settings.close()),button('Delete card','primary',async()=>{if(await change(s=>s.cards=s.cards.filter(x=>x.id!==c.id),'Card deleted')){settings.close();editor.close();}}));settings.append(actions);showDialog(settings);}
+function renderArchiveList(){
+ const search=settings.querySelector('.archive-search');
+ const list=settings.querySelector('.archive-list');
+ const query=search.value.trim().toLowerCase();
+ const cards=state.cards.filter(card=>card.archivedAt!==undefined&&card.title.toLowerCase().includes(query))
+  .sort((a,b)=>Date.parse(b.archivedAt)-Date.parse(a.archivedAt));
+ list.replaceChildren();
+ if(!cards.length){list.append(el('p','hint',query?'No archived cards match your search.':'No archived cards.'));return;}
+ for(const card of cards){
+  const board=state.boards.find(board=>board.id===card.boardId);
+  const row=el('li','archive-card');
+  row.append(el('h3','',card.title),el('p','',`${board?.name??'Original board unavailable'} · ${new Date(card.archivedAt).toLocaleDateString()}`));
+  let destination;
+  if(!board)destination=field(row,'Restore to board','destination','','select',
+   [['','Choose a board'],...state.boards.map(board=>[board.id,board.name])]);
+  const restore=button('Restore','secondary',async()=>{
+   if(await change(s=>restoreCard(s,card.id,board?.id??destination.value),`“${card.title}” restored`)&&settings.contains(search))search.focus();
+  });
+  restore.setAttribute('aria-label',`Restore ${card.title}`);
+  if(destination){
+   restore.disabled=true;
+   destination.onchange=()=>{restore.disabled=!destination.value;};
+  }
+  row.append(restore);list.append(row);
+ }
+}
+function openArchive(){
+ dialogHead(settings,'Archive');
+ const search=field(settings,'Search archived cards','archive-search','');
+ search.type='search';search.className='archive-search';
+ search.oninput=renderArchiveList;
+ settings.append(el('ul','archive-list'));
+ renderArchiveList();showDialog(settings);search.focus();
+}
 function openAccount(){
  if(!accountInfo||!boardAuth)return;
  dialogHead(settings,'Your account');settings.append(el('p','auth-account',accountInfo.label));
@@ -1673,6 +1717,7 @@ function openSettings(mode='options'){
   const wrap=el('div');const select=field(wrap,'Sort cards','sort',sort,'select',[['manual','Manual'],['title','Title'],['date','Date']]);select.onchange=()=>{sort=select.value;render();};settings.append(wrap);
   menu('Rename board',()=>{settings.close();nameDialog('Rename board',name=>change(s=>s.boards.find(b=>b.id===boardId).name=name,'Board renamed'),state.boards.find(b=>b.id===boardId).name);});
   menu('New card',()=>{settings.close();openEditor();});
+  menu('Archive',openArchive);
  }
  settings.append(el('p','menu-label','YOUR DATA'));menu('Export all boards',async()=>{const active=repository;try{const json=await active.exportJSON();if(repository!==active)return;if(!sessionUiReady()){toast('Verify your session, then export again.',true);return;}const url=URL.createObjectURL(new Blob([json],{type:'application/json'}));const a=el('a');a.href=url;a.download=`cardboard-${dateKey()}.json`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);toast('Backup exported');}catch(e){if(repository===active)showError(e);}});menu('Import a backup',()=>{settings.close();chooseBackupFile();});if(storageMode==='database')menu('Import local cards into my account',()=>{settings.close();importLocalWorkspace();});settings.append(el('p','hint',`Import replaces all boards ${storageMode==='database'?'in this account':'in this browser'}. You can export your current boards first.`));showDialog(settings);
 }

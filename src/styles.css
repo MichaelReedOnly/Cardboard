@@ -609,6 +609,11 @@
 .session-gate p { line-height: 1.5; }
 .session-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 8px 16px; background: #fff4d2; color: #382d16; }
 .session-notice p { margin: 0; }
+.archive-list { list-style: none; margin: 0; padding: 0; }
+.archive-card { padding: 12px 0; border-block-end: 1px solid #ebebef; overflow-wrap: anywhere; }
+.archive-card h3 { margin: 0 0 5px; font-size: 1rem; }
+.archive-card p { margin: 0 0 10px; color: #59595f; font-size: .875rem; }
+.dialog-actions:has(button[aria-label="Archive card"]) { flex-wrap: wrap; }
 .migration-dialog { max-height: 85vh; overflow-y: auto; }
 .migration-dialog p { line-height: 1.5; overflow-wrap: anywhere; }
 .migration-dialog button { margin: 4px 8px 4px 0; }

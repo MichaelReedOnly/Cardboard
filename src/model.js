@@ -66,6 +66,25 @@ export function matchesProject(card,selection) {
   return selection===null || selection.has(card.projectId);
 }
 
+export function activeBoardCards(state,boardId) {
+  return state.cards.filter(card=>card.boardId===boardId && card.archivedAt===undefined);
+}
+
+export function archiveCard(state,cardId,archivedAt=new Date().toISOString()) {
+  const card=state.cards.find(card=>card.id===cardId && card.archivedAt===undefined);
+  if(!card)throw Error('This card is no longer active.');
+  card.archivedAt=archivedAt;
+}
+
+export function restoreCard(state,cardId,boardId) {
+  const card=state.cards.find(card=>card.id===cardId && card.archivedAt!==undefined);
+  if(!card)throw Error('This card is no longer in the archive.');
+  if(!state.boards.some(board=>board.id===boardId))throw Error('Choose a board to restore this card to.');
+  card.boardId=boardId;
+  if(!state.projects.some(project=>project.id===card.projectId))card.projectId=null;
+  delete card.archivedAt;
+}
+
 export function migrateProjects(input) {
   const state = clone(input);
   if (!Array.isArray(state?.projects)) return state;
@@ -163,7 +182,13 @@ export function validateState(s) {
   }
   for(const c of s.cards){
     id(c.id);str(c.title);str(c.body);str(c.date);
-    if(!c.title.trim()||!boards.has(c.boardId)||!['note','checklist','today','week','week-card','month','link','youtube','post-it','photo','single-todo','pomodoro','job-tracker','priorities'].includes(c.type)||typeof c.pinned!=='boolean'||!Array.isArray(c.items))fail();
+    const archived=c.archivedAt!==undefined;
+    if(archived){
+      if(typeof c.archivedAt!=='string')fail();
+      const time=Date.parse(c.archivedAt);
+      if(!Number.isFinite(time)||new Date(time).toISOString()!==c.archivedAt)fail();
+    }
+    if(typeof c.boardId!=='string'||!c.boardId||!c.title.trim()||(!archived&&!boards.has(c.boardId))||!['note','checklist','today','week','week-card','month','link','youtube','post-it','photo','single-todo','pomodoro','job-tracker','priorities'].includes(c.type)||typeof c.pinned!=='boolean'||!Array.isArray(c.items))fail();
     if (c.type === 'pomodoro' && c.pomodoroMinutes !== undefined && !FOCUS_MINUTES.includes(c.pomodoroMinutes)) fail();
     if (c.type === 'single-todo' && c.todoDone !== undefined && typeof c.todoDone !== 'boolean') fail();
     if (c.type === 'photo') {
@@ -173,7 +198,7 @@ export function validateState(s) {
     if (c.postItColor !== undefined && (typeof c.postItColor !== 'string' || !Object.hasOwn(POST_IT_COLORS,c.postItColor))) fail();
     if (c.postItAlignment !== undefined && !['left','center'].includes(c.postItAlignment)) fail();
     if(c.date && (!/^\d{4}-\d{2}-\d{2}$/.test(c.date)||Number.isNaN(Date.parse(c.date))))fail();
-    if (c.projectId!==null && (c.type==='single-todo' || !s.projects.some(p=>p.id===c.projectId))) fail();
+    if (c.projectId!==null && (typeof c.projectId!=='string'||!c.projectId||c.type==='single-todo' || (!archived&&!s.projects.some(p=>p.id===c.projectId)))) fail();
     if(c.url!==undefined){str(c.url);if(c.url){try{const u=new URL(c.url);if(!['https:','http:'].includes(u.protocol)||!u.hostname)fail();}catch{fail();}}}
     if(c.type==='youtube' && !parseYouTubeUrl(c.url))fail();
     for(const item of c.items){
@@ -209,7 +234,7 @@ export function validateState(s) {
       || board.columnPreference < 1 || board.columnPreference > MAX_COLUMNS)) fail();
     if (board.layouts === undefined) continue;
     if (!board.layouts || typeof board.layouts !== 'object' || Array.isArray(board.layouts)) fail();
-    const cards = new Set(s.cards.filter(card => card.boardId === board.id).map(card => card.id));
+    const cards = new Set(activeBoardCards(s,board.id).map(card => card.id));
     for (const [count, columns] of Object.entries(board.layouts)) {
       if (!/^[1-8]$/.test(count) || !Array.isArray(columns) || columns.length !== Number(count)
           || !columns.every(Array.isArray)) fail();
@@ -257,7 +282,7 @@ function pinnedFirst(columns, cards) {
 
 export function getColumns(state, boardId, count) {
   const board = state.boards.find(board => board.id === boardId);
-  const cards = state.cards.filter(card => card.boardId === boardId);
+  const cards = activeBoardCards(state,boardId);
   const layouts = board.layouts ?? {};
   if (layouts[count]) return pinnedFirst(layouts[count], cards);
   const wider = Object.keys(layouts).map(Number).sort((a,b)=>a-b).find(size=>size>count);
@@ -272,7 +297,7 @@ export function getColumns(state, boardId, count) {
 export function reconcileLayouts(state) {
   for (const board of state.boards) {
     if (!board.layouts) continue;
-    const cards = state.cards.filter(card=>card.boardId===board.id);
+    const cards = activeBoardCards(state,board.id);
     const valid = new Set(cards.map(card=>card.id));
     for (const [count, layout] of Object.entries(board.layouts)) {
       const columns = layout.map(column=>column.filter(id=>valid.has(id)));
@@ -294,7 +319,7 @@ export function moveCardToColumnEnd(state, boardId, count, cardId, destination) 
 export function swapCardsInColumns(state, boardId, count, sourceId, targetId) {
   if (!Number.isInteger(count) || count < 1 || count > MAX_COLUMNS) throw Error('Column not found.');
   const board = state.boards.find(board => board.id === boardId);
-  const cards = state.cards.filter(card => card.boardId === boardId);
+  const cards = activeBoardCards(state,boardId);
   const source = cards.find(card => card.id === sourceId);
   const target = cards.find(card => card.id === targetId);
   if (!board || !source || !target) throw Error('Card not found on this board.');
@@ -311,7 +336,8 @@ export function moveInColumns(state, boardId, count, cardId, destination, before
   if (!Number.isInteger(count) || count<1 || count>MAX_COLUMNS
       || !Number.isInteger(destination) || destination<0 || destination>=count) throw Error('Column not found.');
   const board = state.boards.find(board=>board.id===boardId);
-  const card = state.cards.find(card=>card.id===cardId && card.boardId===boardId);
+  const cards=activeBoardCards(state,boardId);
+  const card = cards.find(card=>card.id===cardId);
   if (!board || !card) throw Error('Card not found on this board.');
   const columns = getColumns(state, boardId, count);
   const target = columns[destination];
@@ -319,7 +345,7 @@ export function moveInColumns(state, boardId, count, cardId, destination, before
     if (card.pinned) throw Error('Unpin this card before moving it to a column.');
     if (target.at(-1) === cardId) return false;
   } else {
-    const before = state.cards.find(card=>card.id===beforeId);
+    const before = cards.find(card=>card.id===beforeId);
     if (!target.includes(beforeId) || before?.pinned !== card.pinned) throw Error('Move cards within the same pinned group.');
     if (beforeId === cardId) return false;
   }
