@@ -32,7 +32,9 @@ export const weekDayLineCount = text => text.split(/\r\n?|\n/).length;
 export const PRIORITY_QUADRANTS = Object.freeze({
   'do-now':'Do Now', plan:'Plan', 'hand-off':'Hand Off', drop:'Drop'
 });
-const PROJECT_COLORS = ['#ffd75e','#9bc8eb','#7399ff','#ffa3be','#c7e59b','#c6b8f7','#ffa79e','#8fe0b0'];
+const PROJECT_LIGHT_BLUE = '#9bc8eb';
+const PROJECT_BLUE = '#7399ff';
+const PROJECT_COLORS = ['#ffd75e',PROJECT_LIGHT_BLUE,PROJECT_BLUE,'#ffa3be','#c7e59b','#c6b8f7','#ffa79e','#8fe0b0'];
 const projectNameKey = name => name.trim().toLowerCase();
 
 export function nextProjectColor(projects) {
@@ -68,6 +70,21 @@ export function matchesProject(card,selection) {
 
 export function activeBoardCards(state,boardId) {
   return state.cards.filter(card=>card.boardId===boardId && card.archivedAt===undefined);
+}
+
+export function duplicateCardDraft(source) {
+  const card=clone(source);
+  if(card.id==='today' && card.type==='checklist'){
+    card.type='today';
+    card.items.forEach((item,index)=>{item.label=index<TODAY_BIG_LIMIT?'big-3':'rest';});
+  }
+  card.id=crypto.randomUUID();
+  const suffix=' (copy)';
+  card.title=card.title.slice(0,200-suffix.length).replace(/[\uD800-\uDBFF]$/u,'').trimEnd()+suffix;
+  card.pinned=false;
+  delete card.archivedAt;
+  for(const item of card.items)item.id=crypto.randomUUID();
+  return card;
 }
 
 export function archiveCard(state,cardId,archivedAt=new Date().toISOString()) {
@@ -138,7 +155,14 @@ export const POST_IT_COLORS = Object.freeze({
   red: '#ffa79e',
   green: '#8fe0b0',
   slate: '#d2d2d8',
+  'light blue': PROJECT_LIGHT_BLUE,
+  'project blue': PROJECT_BLUE,
 });
+
+export function postItBackground(color,projectColor) {
+  if(color==='project')return projectColor??POST_IT_COLORS.amber;
+  return Object.hasOwn(POST_IT_COLORS,color)?POST_IT_COLORS[color]:POST_IT_COLORS.amber;
+}
 
 export function cardTextSize(board, count, columnWidth) {
   return board.cardTextSizes?.[count] ?? Math.max(MIN_CARD_TEXT, Math.min(16, Math.round(columnWidth / 18)));
@@ -195,7 +219,8 @@ export function validateState(s) {
       if (c.photoSubtitle !== undefined && (typeof c.photoSubtitle !== 'string' || c.photoSubtitle.length > 160)) fail();
       if (c.photoSource !== undefined && c.photoSource !== '' && !isPhotoSource(c.photoSource)) fail();
     }
-    if (c.postItColor !== undefined && (typeof c.postItColor !== 'string' || !Object.hasOwn(POST_IT_COLORS,c.postItColor))) fail();
+    if (c.postItColor !== undefined && c.postItColor!=='project'
+      && (typeof c.postItColor !== 'string' || !Object.hasOwn(POST_IT_COLORS,c.postItColor))) fail();
     if (c.postItAlignment !== undefined && !['left','center'].includes(c.postItAlignment)) fail();
     if(c.date && (!/^\d{4}-\d{2}-\d{2}$/.test(c.date)||Number.isNaN(Date.parse(c.date))))fail();
     if (c.projectId!==null && (typeof c.projectId!=='string'||!c.projectId||c.type==='single-todo' || (!archived&&!s.projects.some(p=>p.id===c.projectId)))) fail();

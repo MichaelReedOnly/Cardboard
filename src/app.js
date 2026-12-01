@@ -5,7 +5,7 @@ import {createWorkspaceSession,createEmptyWorkspace} from './workspace-session.j
 import {SaveController,saveSummary,shouldWarnBeforeLeaving,snapshotsEqual} from './save-controller.js';
 import {createPendingControlLock,dirtyFormForEvent} from './save-controls.js';
 import {parseYouTubeUrl} from './model.js';
-import {activeBoardCards,archiveCard,restoreCard} from './model.js';
+import {activeBoardCards,archiveCard,duplicateCardDraft,postItBackground,restoreCard} from './model.js';
 import {MONTH_TASK_LIMIT,WEEK_DAYS,WEEK_DAY_LINE_LIMIT,weekDayLineCount} from './model.js';
 import {renderRecoveryDialog,recoveryChoicePrompt} from './recovery-view.js';
 import {bindSessionLifecycle,openDialogUnderSessionGate} from './session-lifecycle.js';
@@ -737,7 +737,7 @@ function renderChecklistRow(card,item,weekday) {
   }));
   check.setAttribute('role','checkbox');
   check.setAttribute('aria-checked',String(item.done));
-  if(item.done)check.append(icon('check'));
+  check.replaceChildren(...(item.done ? [icon('check')] : []));
   row.append(check,el('div','item-text',item.text));
   return row;
 }
@@ -1220,7 +1220,15 @@ function renderCard(c,count,canArrangeColumns){
      : c.type==='link' ? 'Save a page. See it at a glance.'
      : c.type==='checklist' ? 'A little progress, one thing at a time.'
      : c.type==='job-tracker' ? 'Every job and where it stands.' : '');
- top.append(head,el('p','subtitle',subtitle));
+ const subtitleLine=el('p','subtitle',subtitle);
+ if(c.type==='post-it' && project){
+   subtitleLine.classList.add('post-it-project');
+   const dot=el('span','dot');
+   dot.setAttribute('aria-hidden','true');
+   dot.style.setProperty('--dot',project.color);
+   subtitleLine.prepend(dot);
+ }
+ top.append(head,subtitleLine);
  card.append(top);
  if(isTodayCard(c)){
    const items = todayItems(c);
@@ -1277,7 +1285,7 @@ function renderCard(c,count,canArrangeColumns){
      if(c.body)card.append(el('div','note-body',c.body));
    } else if (c.type === 'post-it') {
      const surface = el('div','post-it-surface');
-     stylePostIt(surface,c.postItColor,c.postItAlignment);
+     stylePostIt(surface,c.postItColor,c.postItAlignment,project?.color);
      surface.append(el('div','post-it-copy',c.body || 'What’s on your mind?'));
      card.append(surface);
    } else {
@@ -1308,12 +1316,14 @@ function moveEarlier(card) {
 }
 function dialogHead(dialog,title){clearDirtyForms(dialog);dialog.replaceChildren();dialog.setAttribute('aria-label',title);const head=el('div','dialog-head');head.append(el('h2','',title),button('Close','icon-button close',()=>requestDialogClose(dialog),'close'));dialog.append(head);}
 function field(form,label,name,value,tag='input',options){const wrap=el('label','field',label);const input=el(tag);input.name=name;if(tag==='select')for(const [v,t]of options){const o=el('option','',t);o.value=v;input.append(o);}input.value=value??'';wrap.append(input);form.append(wrap);return input;}
-function stylePostIt(surface, color = 'amber', alignment = 'left') {
-  surface.style.setProperty('--post-it-color',POST_IT_COLORS[color]);
+function stylePostIt(surface, color = 'amber', alignment = 'left', projectColor) {
+  const background=postItBackground(color,projectColor);
+  surface.style.setProperty('--post-it-color',background);
+  surface.style.color=color==='project'?cardForeground(background):'';
   surface.style.textAlign = alignment;
 }
 
-function postItEditor(card, body) {
+function postItEditor(card, body, getProjectColor) {
   let color = card.postItColor ?? 'amber';
   let alignment = card.postItAlignment ?? 'left';
   const panel = el('div','post-it-editor');
@@ -1342,13 +1352,21 @@ function postItEditor(card, body) {
     colors.append(swatch);
     return [name,swatch];
   });
+  const projectSwatch=button('Use project color','post-it-swatch post-it-project-swatch',()=>{color='project';update();});
+  colors.append(projectSwatch);
   const alignmentButtons = ['left','center'].map(name=>{
     const control = button(name==='left'?'Left':'Center','post-it-align',()=>{ alignment = name; update(); });
     alignments.append(control);
     return [name,control];
   });
   function update() {
-    stylePostIt(surface,color,alignment);
+    const projectColor=getProjectColor();
+    stylePostIt(surface,color,alignment,projectColor);
+    projectSwatch.disabled=!projectColor;
+    projectSwatch.title=projectColor?'Follow the assigned project’s color':'Choose a project first. Without one, the project color uses amber.';
+    projectSwatch.style.setProperty('--swatch-color',projectColor??POST_IT_COLORS.amber);
+    projectSwatch.style.color=cardForeground(projectColor??POST_IT_COLORS.amber);
+    projectSwatch.setAttribute('aria-pressed',String(color==='project'));
     for (const [name,swatch] of swatches) swatch.setAttribute('aria-pressed',String(name===color));
     for (const [name,control] of alignmentButtons) control.setAttribute('aria-pressed',String(name===alignment));
   }
@@ -1360,7 +1378,7 @@ function postItEditor(card, body) {
   panel.append(surface,colors,alignments);
   update();
   updateWriting();
-  return {panel, values:()=>({postItColor:color,postItAlignment:alignment})};
+  return {panel,update,values:()=>({postItColor:color,postItAlignment:alignment})};
 }
 
 function photoPreview(source, title) {
@@ -1474,9 +1492,9 @@ function photoEditor(card) {
   };
 }
 
-function openEditor(id,focusField){
- const existing=state.cards.find(c=>c.id===id);const c=existing||{id:crypto.randomUUID(),title:'',type:'note',projectId:projectSelection?.size===1?[...projectSelection][0]:null,date:dateFilter==='today'?dateKey():dateFilter==='tomorrow'?dateKey(1):'',pinned:false,body:'',items:[],boardId};
- dialogHead(editor,existing?'Your card':'A new card');const form=el('form');const title=field(form,'Title','title',c.title);title.required=true;title.maxLength=200;field(form,'Card type','type',c.type,'select',[['note','Note'],['checklist','Checklist'],['week','Week planner'],['link','Link'],['post-it','Post-it'],['photo','Photo'],['single-todo','To-do'],['pomodoro','Pomodoro']]);
+function openEditor(id,focusField,copyDraft){
+ const existing=state.cards.find(c=>c.id===id);const c=existing||copyDraft||{id:crypto.randomUUID(),title:'',type:'note',projectId:projectSelection?.size===1?[...projectSelection][0]:null,date:dateFilter==='today'?dateKey():dateFilter==='tomorrow'?dateKey(1):'',pinned:false,body:'',items:[],boardId};
+ dialogHead(editor,existing?'Your card':copyDraft?'Duplicate card':'A new card');const form=el('form');const title=field(form,'Title','title',c.title);title.required=true;title.maxLength=200;field(form,'Card type','type',c.type,'select',[['note','Note'],['checklist','Checklist'],['week','Week planner'],['link','Link'],['post-it','Post-it'],['photo','Photo'],['single-todo','To-do'],['pomodoro','Pomodoro']]);
  form.elements.type.add(new Option(jobTrackerTitle,'job-tracker',false,c.type==='job-tracker'));
  form.elements.type.add(new Option(prioritiesTitle,'priorities',false,c.type==='priorities'));
  form.elements.type.add(new Option('Today','today',false,isTodayCard(c)));
@@ -1505,7 +1523,8 @@ function openEditor(id,focusField){
  date.type = 'date';
  form.append(row);
  const body=field(form,'Notes','body',c.body,'textarea');body.placeholder='Write it down. Make a little space.';
- const postIt = postItEditor(c,body);
+ const postIt = postItEditor(c,body,()=>state.projects.find(item=>item.id===project.value)?.color);
+ project.addEventListener('change',postIt.update);
  form.append(postIt.panel);
  const photo = photoEditor(c);
  form.insertBefore(photo.panel,body.parentElement);
@@ -1568,13 +1587,20 @@ function openEditor(id,focusField){
  const pinLabel=el('label','form-check');const pin=el('input');pin.type='checkbox';pin.checked=c.pinned;pinLabel.append(pin,document.createTextNode('Pin to the top'));form.append(pinLabel);
  const error=el('p','error');error.setAttribute('role','alert');form.append(error);const actions=el('div','dialog-actions');
  if(existing){
-  actions.append(button('Delete card','danger',()=>confirmDelete(c)),
-   button('Archive card','secondary',async()=>{
+  actions.classList.add('existing-card-actions');
+  actions.append(button('Delete','danger delete-card',()=>confirmDelete(c)),
+   button('Archive','secondary archive-card-action',async()=>{
     if(dirtyForms.has(form)&&!window.confirm('Archive the last saved version of this card and discard unsaved edits?'))return;
     if(await change(s=>archiveCard(s,c.id),`“${c.title}” moved to Archive`))editor.close();
+   }),
+   button('Duplicate','secondary duplicate-card-action',()=>{
+    const source=saveController?.acknowledgedSnapshot.cards.find(card=>card.id===c.id&&card.archivedAt===undefined);
+    if(!source){error.textContent='Save this card before duplicating it.';return;}
+    if(dirtyForms.has(form)&&!window.confirm('Duplicate the last saved version and discard unsaved edits?'))return;
+    openEditor(undefined,undefined,duplicateCardDraft(source));
    }));
  }
- actions.append(button('Cancel','secondary',()=>requestDialogClose(editor)));const save=el('button','primary','Save card');save.type='submit';actions.append(save);form.append(actions);
+ actions.append(button('Cancel','secondary',()=>requestDialogClose(editor)));const save=el('button','primary card-save-action','Save');save.type='submit';actions.append(save);form.append(actions);
  form.onsubmit=async e=>{
   e.preventDefault();
   const type = form.elements.type.value;
@@ -1592,7 +1618,8 @@ function openEditor(id,focusField){
   if (type==='photo') {
     try { photoValues = photo.values(); } catch (err) { error.textContent = err.message; return; }
   }
-  const cardTitle = type === 'single-todo' ? task.replace(/\s+/g,' ').slice(0,200) : title.value.trim() || title.placeholder;
+  const cardTitle = type === 'single-todo' && (!copyDraft || task!==c.body.trim())
+   ? task.replace(/\s+/g,' ').slice(0,200) : title.value.trim() || title.placeholder;
   const updated={...c,...photoValues,...(type==='single-todo'?{todoDone}:{}),...(type==='post-it'?postIt.values():{}),title:cardTitle,type,projectId:type==='single-todo'?null:project.value||null,date:date.value,body:body.value,pinned:pin.checked,url:type==='link'?url.value:'',items:['week','checklist'].includes(type)?parseItems(list.value,type,c.items):[]};
   if(video)updated.url=video.url;
   if(type==='pomodoro')updated.pomodoroMinutes=Number(pomodoroMinutes.value);
@@ -1633,7 +1660,7 @@ function openEditor(id,focusField){
    if(i>=0 && s.cards[i].archivedAt!==undefined)throw Error('Resolve the archive save before editing this card.');
    if(i<0){
     s.cards.push(updated);
-    if(type==='pomodoro'){
+    if(type==='pomodoro'&&!copyDraft){
      pendingPomodoroTestId=c.id;
      void preparePomodoroAudio();
     }

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { LocalBoardRepository } from '../src/storage.js';
-import { moveCard, validateState, parseItems, parseYouTubeUrl } from '../src/model.js';
+import { moveCard, nextProjectColor, postItBackground, POST_IT_COLORS, validateState, parseItems, parseYouTubeUrl } from '../src/model.js';
 const initial = () => ({version:1,boards:[{id:'b',name:'All'}],projects:[],cards:[{id:'a',boardId:'b',title:'First',type:'note',projectId:null,date:'',pinned:false,items:[],body:'hello'},{id:'c',boardId:'b',title:'Second',type:'note',projectId:null,date:'',pinned:false,items:[],body:''}]});
 function memory(){const m=new Map();return {getItem:k=>m.get(k)??null,setItem:(k,v)=>m.set(k,v)};}
 test('YouTube links normalize supported formats and reject other destinations', () => {
@@ -181,6 +181,28 @@ test('Post-it styling is optional and invalid styles are rejected',()=>{
   state.cards[0].postItColor = 'amber';
   state.cards[0].postItAlignment = 'right';
   assert.throws(()=>validateState(state));
+});
+test('Post-it swatches cover the default project colors and preserve legacy shades',()=>{
+  const projects=[];
+  for(let i=0;i<8;i++){
+    const color=nextProjectColor(projects);
+    assert.ok(Object.values(POST_IT_COLORS).includes(color));
+    projects.push({color});
+  }
+  assert.equal(postItBackground('cobalt'),'#8fc5f7');
+  assert.equal(postItBackground('slate'),'#d2d2d8');
+});
+
+test('Post-it project color follows the assigned shade and survives backup and restore',async()=>{
+  const state=initial();
+  Object.assign(state.cards[0],{type:'post-it',postItColor:'project'});
+  const repo=new LocalBoardRepository(memory(),initial());
+  await repo.save(state);
+  const restored=await repo.importJSON(await repo.exportJSON());
+  assert.equal(restored.cards[0].postItColor,'project');
+  assert.equal(postItBackground('project','#123456'),'#123456');
+  assert.equal(postItBackground('project','#654321'),'#654321');
+  assert.equal(postItBackground('project'),POST_IT_COLORS.amber);
 });
 test('saved edits survive a new repository instance',async()=>{const store=memory();const repo=new LocalBoardRepository(store,initial());let s=await repo.load();s.cards[0].title='Changed';await repo.save(s);assert.equal((await new LocalBoardRepository(store,initial()).load()).cards[0].title,'Changed');});
 test('reads are isolated from unsaved edits',async()=>{const repo=new LocalBoardRepository(memory(),initial());const s=await repo.load();s.cards[0].title='Unsaved';assert.equal((await repo.load()).cards[0].title,'First');});
