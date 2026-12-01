@@ -610,15 +610,25 @@ function render(){
  grid.style.gridTemplateColumns = `repeat(${count}, minmax(0, 1fr))`;
  grid.dataset.columns = count;
  const manual = sort === 'manual';
- const layout = manual ? getColumns(state,boardId,count) : balanceColumns(allCards,count);
  const visible = new Map(cards.map(card=>[card.id,card]));
+ const compactFilteredView = state.boards.find(board=>board.id===boardId).columnPreference == null
+   && cards.length < allCards.length;
+ const savedLayout = manual ? getColumns(state,boardId,count) : null;
+ let layout = savedLayout ?? balanceColumns(allCards,count);
+ if(compactFilteredView){
+   const ordered = manual
+     ? savedLayout.flat().map(id=>visible.get(id)).filter(Boolean).sort((a,b)=>Number(b.pinned)-Number(a.pinned))
+     : cards;
+   layout = balanceColumns(ordered,count);
+ }
+ const canArrangeColumns = manual && !compactFilteredView;
  const columns = layout.map((ids,index)=>{
    const column = el('section','column');
    column.setAttribute('aria-label',`Column ${index+1}`);
    for (const id of ids) {
-     if (visible.has(id)) column.append(renderCard(visible.get(id),count));
+     if (visible.has(id)) column.append(renderCard(visible.get(id),count,canArrangeColumns));
    }
-   if (manual) column.append(columnDropTarget(count,index));
+   if (canArrangeColumns) column.append(columnDropTarget(count,index));
    return column;
  });
  if(cards.length)grid.append(...columns);else{const empty=el('div','empty');empty.append(el('h2','',query||dateFilter||projectSelection!==null?'No matching cards':'A little space for your thoughts'),el('p','',query||dateFilter||projectSelection!==null?'Try another search or clear your filters.':'Start with a note, a list, or a plan for the week.'),button(query||dateFilter||projectSelection!==null?'Clear filters':'Create a card','primary',()=>{if(query||dateFilter||projectSelection!==null){resetFilters();render();}else openEditor();}));grid.append(empty);}
@@ -1058,12 +1068,12 @@ function jobTrackerEditor(card) {
   })).filter(job=>job.text)};
 }
 
-function renderCard(c,count){
- const card=el('article',`card ${c.type}`);card.dataset.id=c.id;card.draggable=sort==='manual';card.setAttribute('aria-label',c.title);
+function renderCard(c,count,canArrangeColumns){
+ const card=el('article',`card ${c.type}`);card.dataset.id=c.id;card.draggable=canArrangeColumns;card.setAttribute('aria-label',c.title);
  const canSwap = () => dragId && dragId!==c.id
    && state.cards.some(card=>card.id===dragId && card.pinned===c.pinned);
  card.ondragstart = event => {
-   if (sort!=='manual' || event.target.closest('button:not(.photo-open),a,.pomodoro-timer')) {
+   if (!canArrangeColumns || event.target.closest('button:not(.photo-open),a,.pomodoro-timer')) {
      event.preventDefault();
      return;
    }
@@ -1199,7 +1209,7 @@ function renderCard(c,count){
  if(c.pinned){const pin=el('span','pin-mark');pin.title='Pinned';pin.append(icon('pin'));card.append(pin);}
  if(c.date && c.type!=='single-todo'){const date=el('div','date-tag');date.append(icon('calendar'),document.createTextNode(c.date===dateKey()?'Today':c.date===dateKey(1)?'Tomorrow':new Date(`${c.date}T12:00:00`).toLocaleDateString(undefined,{weekday:'short',month:'short',day:'numeric'})));card.append(date);}
  const tools=el('div','card-tools');tools.append(button(`Edit ${c.title}`,'',()=>openEditor(c.id)));const group=el('div');group.append(button(c.pinned?`Unpin ${c.title}`:`Pin ${c.title}`,'',()=>change(s=>{const x=s.cards.find(x=>x.id===c.id);x.pinned=!x.pinned;}), 'pin'),button(`Move ${c.title} earlier`,'',()=>moveEarlier(c),'up'));tools.append(group);
- if (sort==='manual' && !c.pinned) {
+ if (canArrangeColumns && !c.pinned) {
    const move = button('Move to column','move-column',()=>chooseColumn(c,count));
    move.setAttribute('aria-label',`Move ${c.title} to column`);
    tools.append(move);
