@@ -10,8 +10,8 @@ export class SessionError extends Error {
  * Returns the authenticated Clerk user ID for a Node request.
  * Callers translate SessionError into an HTTP response.
  */
-export function createSessionVerifier(clerkClient, origin) {
-  return async function requireUserId(req) {
+export function createSessionVerifier(clerkClient, origin, oauthClientId) {
+  return async function requireUserId(req, {allowOAuthRead = false} = {}) {
     const authorization = req.headers.authorization;
     if (typeof authorization !== 'string' || !/^Bearer \S+$/i.test(authorization)) {
       throw new SessionError(401, 'Sign-in required');
@@ -20,20 +20,26 @@ export function createSessionVerifier(clerkClient, origin) {
       throw new SessionError(503, 'Clerk server verification is not configured');
     }
 
-    let session;
+    const acceptOAuth = allowOAuthRead && Boolean(oauthClientId);
+    let auth;
     try {
       const request = new Request(new URL(req.url, origin), {
         headers: {authorization},
       });
-      session = await clerkClient.authenticateRequest(request, {
+      const session = await clerkClient.authenticateRequest(request, {
         authorizedParties: [origin],
-        acceptsToken: 'session_token',
+        acceptsToken: acceptOAuth ? ['session_token', 'oauth_token'] : 'session_token',
       });
-      const userId = session.isAuthenticated ? session.toAuth().userId : null;
-      if (typeof userId === 'string' && userId.length > 0) return userId;
+      auth = session.isAuthenticated ? session.toAuth() : null;
     } catch {
       throw new SessionError(503, 'Clerk session verification is unavailable');
     }
+    if (auth?.tokenType === 'oauth_token') {
+      if (!acceptOAuth || auth.clientId !== oauthClientId || !Array.isArray(auth.scopes) || !auth.scopes.includes('cardboard:read')) {
+        throw new SessionError(403, 'OAuth access is not permitted for this workspace operation');
+      }
+    }
+    if (typeof auth?.userId === 'string' && auth.userId.length > 0) return auth.userId;
     throw new SessionError(401, 'Invalid or expired session');
   };
 }

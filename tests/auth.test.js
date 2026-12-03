@@ -44,3 +44,32 @@ test('invalid sessions return unauthorized while service failures return unavail
     failsWith(503,'Clerk session verification is unavailable')
   );
 });
+
+test('workspace OAuth reads require the configured client, exact scope, and a verified user',async()=>{
+  const oauth = {tokenType:'oauth_token',clientId:'client_mcp',scopes:['cardboard:read'],userId:'user_verified'};
+  function verifier(auth) {
+    return createSessionVerifier({async authenticateRequest(_request,options) {
+      assert.deepEqual(options,{authorizedParties:[origin],acceptsToken:['session_token','oauth_token']});
+      return {isAuthenticated:true,toAuth:()=>auth};
+    }},origin,'client_mcp');
+  }
+  const req = {...request('Bearer fixture'),userId:'user_untrusted'};
+  const read = {allowOAuthRead:true};
+  assert.equal(await verifier(oauth)(req,read),'user_verified');
+  for (const auth of [{...oauth,clientId:'client_other'},{...oauth,scopes:['cardboard:write']}]) {
+    await assert.rejects(()=>verifier(auth)(req,read),failsWith(403,'OAuth access is not permitted for this workspace operation'));
+  }
+  await assert.rejects(()=>verifier({...oauth,userId:null})(req,read),failsWith(401,'Invalid or expired session'));
+  assert.equal(await verifier({tokenType:'session_token',userId:'user_session'})(req,read),'user_session');
+});
+
+test('OAuth verification is opt-in and requires a configured client',async()=>{
+  const client = {async authenticateRequest(_request,options) {
+    assert.equal(options.acceptsToken,'session_token');
+    return {isAuthenticated:false};
+  }};
+  const req = request('Bearer fixture');
+  const unauthorized = failsWith(401,'Invalid or expired session');
+  await assert.rejects(()=>createSessionVerifier(client,origin,'client_mcp')(req),unauthorized);
+  await assert.rejects(()=>createSessionVerifier(client,origin)(req,{allowOAuthRead:true}),unauthorized);
+});
