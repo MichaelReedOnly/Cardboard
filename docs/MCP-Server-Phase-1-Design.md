@@ -49,6 +49,8 @@ Relevant source files:
 
 ## 4. Milestone Zero — dedicated MCP development sandbox
 
+Use the [designated Clerk test fixture](handoff/AUTHENTICATION.md#dedicated-clerk-test-fixture) for live verification.
+
 **Human setup:**
 1. Create a separate Clerk test account for MCP integration testing.
 2. Sign in to Cardboard as that user. Confirm the automatically displayed `All` board.
