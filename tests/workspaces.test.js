@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {loadWorkspace,InvalidWorkspaceError,validateWorkspaceSave,WorkspaceInputError} from '../backend/workspaces.js';
 import {Readable} from 'node:stream';
 import {createWorkspaceHandler} from '../backend/workspace-route.js';
-import {SessionError} from '../backend/auth.js';
+import {createSessionVerifier,SessionError} from '../backend/auth.js';
 
 const snapshot = {version:1,boards:[{id:'board',name:'Private board'}],projects:[],cards:[]};
 const updated_at = new Date('2026-11-17T15:00:00.000Z');
@@ -151,12 +151,27 @@ test('workspace route queries only the verified account despite supplied ownersh
     assert.deepEqual(values,['user_a']);
     return {rows:[{snapshot,revision:'2',updated_at}]};
   }};
-  const handler = createWorkspaceHandler(async()=> 'user_a',()=>pool);
+  const handler = createWorkspaceHandler(async(_req,policy)=>{
+    assert.deepEqual(policy,{allowOAuthRead:true});
+    return 'user_a';
+  },()=>pool);
   const res = response();
   await handler({method:'GET',url:'/api/workspace?userId=user_b',userId:'user_b'},res);
   assert.equal(res.status,200);
   assert.equal(res.headers['Cache-Control'],'no-store');
   assert.deepEqual(res.body.snapshot,snapshot);
+});
+
+test('workspace PUT rejects OAuth credentials before accessing storage',async()=>{
+  const clerk = {async authenticateRequest(_request,options) {
+    assert.equal(options.acceptsToken,'session_token');
+    return {isAuthenticated:false};
+  }};
+  const verify = createSessionVerifier(clerk,'http://127.0.0.1:4318','client_mcp');
+  const handler = createWorkspaceHandler(verify,()=>assert.fail('Unexpected database access'),()=>{});
+  const res = response();
+  await handler({method:'PUT',url:'/api/workspace',headers:{authorization:'Bearer oauth_fixture'},complete:true},res);
+  assert.equal(res.status,401);
 });
 
 test('authentication and database errors retain appropriate status without leaking details',async()=>{

@@ -97,7 +97,7 @@ export function createWorkspaceHandler(requireUserId,getPool,log = entry=>consol
     }
     let userId;
     try {
-      userId = await requireUserId(req);
+      userId = await requireUserId(req,{allowOAuthRead:req.method === 'GET'});
     } catch (error) {
       if (error instanceof SessionError) return respond(error.status,{error:error.message});
       return respond(500,{error:'Session verification failed'});

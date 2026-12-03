@@ -13,7 +13,8 @@ const {publishableKey,secretKey,origin,clerkOrigin} = config;
 if (config.authError) console.warn(`Cardboard authentication unavailable: ${config.authError}`);
 const clerkClient = config.authConfigured
   ? createClerkClient({publishableKey,secretKey}) : null;
-const requireUserId = createSessionVerifier(clerkClient,origin);
+const oauthClientId = process.env.CARDBOARD_OAUTH_CLIENT_ID?.trim();
+const requireUserId = createSessionVerifier(clerkClient,origin,oauthClientId);
 let databasePool;
 const handleWorkspace = createWorkspaceHandler(requireUserId,()=>{
   databasePool ??= createDatabasePool();
