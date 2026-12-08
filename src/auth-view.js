@@ -1,4 +1,5 @@
 import {initializeAuth} from './auth.js';
+import {createBrandLink} from './brand.js';
 
 function element(tag,text,className) {
   const node=document.createElement(tag);
@@ -13,6 +14,7 @@ export function mountAuthScreen(root,{preview=false,onSessionChange=()=>{},onVer
   const returnUrl=new URL(preview ? '/sign-in-preview' : location.pathname,location.origin).href;
   function shell(message) {
     const panel=element('main',null,'auth-preview');
+    panel.append(createBrandLink());
     if (preview) {const back=element('a','← Back to board');back.href='/';panel.append(back);}
     panel.append(element('h1',preview ? 'Cardboard sign-in preview' : 'Cardboard'));
     const status=element('p',message);status.setAttribute('role','status');status.setAttribute('aria-live','polite');

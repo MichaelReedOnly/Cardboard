@@ -7,7 +7,7 @@ import {createDatabasePool} from './backend/database.js';
 import {createWorkspaceHandler} from './backend/workspace-route.js';
 import {readServerConfig,getPublicConfig} from './backend/config.js';
 const root=process.cwd(),port=Number(process.env.PORT||4318);
-const types={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.json':'application/json'};
+const types={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.json':'application/json','.svg':'image/svg+xml'};
 const config = readServerConfig(process.env);
 const {publishableKey,secretKey,origin,clerkOrigin} = config;
 if (config.authError) console.warn(`Cardboard authentication unavailable: ${config.authError}`);
@@ -60,7 +60,7 @@ http.createServer(async(req,res)=>{
   const isPreview = file==='/sign-in-preview';
   if (isPreview) file='/sign-in-preview.html';
   if(file==='/'||file==='/cards')file='/index.html';
-  if(!(isPreview||file==='/index.html'||/^\/src\/[\w.-]+\.(js|css)$/.test(file))){res.writeHead(404);res.end('Not found');return;}
+  if(!(isPreview||file==='/index.html'||file==='/src/cardboard-logo.svg'||/^\/src\/[\w.-]+\.(js|css)$/.test(file))){res.writeHead(404);res.end('Not found');return;}
   const data=await readFile(path.join(root,file));
   const usesAuthentication=isPreview || (config.storageMode==='database' && file==='/index.html');
   res.writeHead(200,{'Content-Type':types[path.extname(file)]||'text/plain','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Content-Security-Policy':usesAuthentication?previewPolicy:appPolicy});res.end(data);

@@ -1,4 +1,5 @@
 import {createSeed} from './seed.js';
+import {createBrandLink} from './brand.js';
 import {startBoard,loadLocalBoard} from './board-startup.js';
 import {mountAuthScreen} from './auth-view.js';
 import {createWorkspaceSession,createEmptyWorkspace} from './workspace-session.js';
@@ -635,7 +636,7 @@ function render(){
  pomodoroViews.clear();
  const focusedFilter = document.activeElement?.dataset.filterKey;
  const focusSearch=document.activeElement?.id==='search';const cursor=focusSearch?document.activeElement.selectionStart:null;
- app.replaceChildren();const header=el('header');const brand=el('div','brand');brand.setAttribute('aria-hidden','true');for(let i=0;i<4;i++)brand.append(el('i'));header.append(brand);
+ app.replaceChildren();const header=el('header');header.append(createBrandLink());
  const title=button(state.boards.find(b=>b.id===boardId)?.name||'All','board-select',()=>openSettings('boards'));title.append(icon('down'));header.append(title);
  const profile=button(storageMode==='database'?`Account: ${accountInfo.label}`:'About this local board',`icon-button profile${storageMode==='database'?' account-profile':''}`,()=>storageMode==='database'?openAccount():openSettings('about'),'user');
  if(storageMode==='database')profile.dataset.saveAllowed='true';
